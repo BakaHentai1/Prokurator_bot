@@ -1802,6 +1802,9 @@ class WarResetChoice(discord.ui.View):
         closed = 0
         failed = 0
         for wh in db.all():
+            if thread_id(wh["id"]):  # ветку склада — удалить (и у уже закрытых тоже)
+                await delete_thread(client, wh["id"])
+                await asyncio.sleep(0.5)
             if wh["status"] == "closed":
                 continue
             db.update(wh["id"], status="closed")
