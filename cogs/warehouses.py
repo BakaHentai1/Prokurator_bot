@@ -564,6 +564,8 @@ async def _add_people(thread, wh: dict, mark: str) -> None:
 async def add_command(thread, wh: dict) -> None:
     """Добавить в ветку (без пинга) владельца и нужные звания — ветка появится у них слева.
     Личный склад — командование; офицерский — офицеры; общий — офицеры и Фабрумы. Идёт в фоне."""
+    if wh["category"] != "personal":
+        return  # публичную ветку и так видят все, у кого есть доступ к каналу (🧵 «Ветки»)
     mark = f"{thread.id}:v2:{wh['category']}"
     if _meta_get(f"wh_joined:{wh['id']}") in (mark, mark + ":busy"):
         return
@@ -617,8 +619,8 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
     embed, view = card_embed(wh), card_view(wh)
     try:
         if thread is not None:
-            if thread.archived or thread.locked:
-                await thread.edit(archived=False, locked=False)
+            if thread.archived or not thread.locked:
+                await thread.edit(archived=False, locked=True)
             if thread.name != thread_name(wh):
                 await thread.edit(name=thread_name(wh))
             await add_command(thread, wh)
@@ -645,6 +647,10 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
         _meta_set(f"wh_thread:{wid}", str(thread.id))
         if not private:
             await _drop_system_message(target)
+        try:  # писать в ветку могут только админы и те, у кого «Управлять ветками» (Консулы)
+            await thread.edit(locked=True)
+        except discord.HTTPException:
+            pass
         await add_command(thread, wh)
         intro = f"<@{wh['owner_id']}>"
         if private:
@@ -1342,7 +1348,8 @@ class ScreenWaitView(discord.ui.View):
 
 async def ask_screen(interaction: discord.Interaction, wh: dict) -> None:
     client = interaction.client
-    if not client.intents.message_content:  # чтение сообщений выключено — только загрузка файлом
+    locked = isinstance(interaction.channel, discord.Thread) and interaction.channel.locked
+    if not client.intents.message_content or locked:  # писать сюда нельзя — только загрузка файлом
         await interaction.response.send_modal(ScreenModal(wh["id"]))
         return
     await interaction.response.send_message(
@@ -1458,9 +1465,9 @@ async def send_reminder(client: discord.Client, wh: dict, stage: int) -> None:
                     "(Откройте личные сообщения от бота — напоминания будут приходить туда.)")
 
     channel = await _get_thread(client, thread_id(wh["id"]))
-    if channel is not None and (channel.archived or channel.locked):
+    if channel is not None and channel.archived:
         try:
-            await channel.edit(archived=False, locked=False)
+            await channel.edit(archived=False, locked=True)
         except discord.HTTPException:
             pass
     if channel is None:
@@ -1852,8 +1859,8 @@ class Warehouses(commands.Cog):
         # недоделанные после перезапуска добавления людей в ветки — повторить
         db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
         db.conn.commit()
-        if _meta_get("cards_v") != "4":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "4")
+        if _meta_get("cards_v") != "5":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "5")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
