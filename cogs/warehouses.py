@@ -3,9 +3,10 @@
 Как это работает:
 1. /склад добавить — форма (название, гекс, регион, назначение, комментарий),
    затем выбор владельца и категории, затем пароль.
-2. Бот публикует карточку склада в «Секретариуме» (офицерские — в отдельный канал,
-   если он задан). Пароль в карточке никогда не показывается.
-3. Кнопки на карточке: пароль (в личку), изменить, место, владелец, смена пароля,
+2. Под панелью «Секретариума» бот ведёт одно сообщение — список складов (офицерские — в своём канале,
+   если он задан; личные не показываются — их видят только владелец и высшее командование).
+3. Действия — через меню панели «⋯ Ещё» с выбором склада: пароль (в личку), обновил, открыть
+   (изменить, место, владелец, смена пароля,
    статус/категория, журнал. Права проверяются перед каждым действием.
 4. /склад найти — поиск по названию/номеру, гексу, региону, владельцу, назначению, статусу.
 5. Все действия пишутся в журнал (база data/legion.db, таблица audit_log).
@@ -269,7 +270,15 @@ def is_owner(member: discord.abc.User, wh: dict) -> bool:
     return wh["owner_id"] == member.id
 
 
+def is_high(member: discord.abc.User) -> bool:
+    """Высшее командование: Принцепс, Консулы, администраторы сервера."""
+    roles = {config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID} - {0, None}
+    return is_admin(member) or any(r.id in roles for r in getattr(member, "roles", []))
+
+
 def can_see(member: discord.abc.User, wh: dict) -> bool:
+    if wh["category"] == "personal":
+        return is_owner(member, wh) or is_high(member)
     return wh["category"] != "officer" or is_owner(member, wh) or has(member, "officer")
 
 
@@ -394,7 +403,7 @@ MENU_CLOSED = [
     ("log", "Журнал", "📜"),
     ("delete", "Удалить склад", "🗑️"),
 ]
-MENU_VERSION = "2"  # меняется, когда в меню карточки добавляются пункты — старые карточки обновятся при запуске
+MENU_VERSION = "3"  # меняется, когда в меню карточки добавляются пункты — старые карточки обновятся при запуске
 
 
 class CardButton(discord.ui.DynamicItem[discord.ui.Button], template=r"wh:(?P<action>[a-z]+):(?P<wid>[0-9]+)"):
@@ -465,34 +474,126 @@ def jump_url(wh: dict) -> Optional[str]:
 
 
 async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
-    """Создаёт или обновляет карточку склада. Возвращает текст ошибки или None."""
+    """Раньше — карточка склада в канале. Теперь карточек нет: убираем старую (если была)
+    и обновляем общий список складов под панелью."""
     wh = db.get(wid)
-    target_id = target_channel_id(wh)
-    embed, view = card_embed(wh), card_view(wh)
-    try:
-        if wh["message_id"] and wh["channel_id"] == target_id:
-            channel = client.get_channel(target_id)
-            if channel is not None:
-                try:
-                    await channel.get_partial_message(wh["message_id"]).edit(embed=embed, view=view)
-                    return None
-                except discord.NotFound:
-                    pass  # карточку удалили — опубликуем заново
-        elif wh["message_id"] and wh["channel_id"]:
-            old = client.get_channel(wh["channel_id"])
-            if old is not None:
-                try:
-                    await old.get_partial_message(wh["message_id"]).delete()
-                except discord.HTTPException:
-                    pass
+    if wh and wh["message_id"]:
+        channel = client.get_channel(wh["channel_id"]) if wh["channel_id"] else None
+        if channel is not None:
+            try:
+                await channel.get_partial_message(wh["message_id"]).delete()
+            except discord.HTTPException:
+                pass
+        db.update(wid, touch=False, message_id=None)
+    schedule_list(client)
+    return None
 
-        channel = client.get_channel(target_id) or await client.fetch_channel(target_id)
-        message = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
-        db.update(wid, touch=False, channel_id=channel.id, message_id=message.id)
-        return None
-    except discord.HTTPException as e:
-        log.error("Не удалось опубликовать карточку склада %s: %s", wid, e)
-        return f"⚠️ Данные сохранены, но карточку обновить не удалось: проверьте права бота в канале ({e.text or e})."
+
+# ---------- общий список складов (одно сообщение под панелью) ----------
+
+_list_task: Optional[asyncio.Task] = None
+_list_dirty = False
+
+
+def schedule_list(client: discord.Client, delay: float = 3) -> None:
+    """Обновить список чуть позже (несколько изменений подряд — одно обновление)."""
+    global _list_task, _list_dirty
+    _list_dirty = True
+    if _list_task and not _list_task.done():
+        return
+    async def run() -> None:
+        global _list_dirty
+        while _list_dirty:
+            await asyncio.sleep(delay)
+            _list_dirty = False
+            try:
+                await update_lists(client)
+            except Exception:
+                log.exception("Список складов")
+    try:
+        _list_task = asyncio.get_running_loop().create_task(run())
+    except RuntimeError:
+        pass
+
+
+def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
+    if not items:
+        return [discord.Embed(title=title, description="Складов пока нет.", color=discord.Color.dark_red())]
+    blocks, region = [], None
+    for w in sorted(items, key=sort_key):
+        if w["region"] != region:
+            region = w["region"]
+            blocks.append(f"\n**🗺️ {region}**")
+        place = f" · {w['coords']}" if w["coords"] else ""
+        mark = STATUS_DOTS.get(w["status"], "")
+        if w["category"] not in ("general", "personal"):
+            mark += CATEGORIES[w["category"]].split()[0]
+        blocks.append(f"{mark} №{w['id']} **{w['name']}**{place} · <@{w['owner_id']}> · ♻️ <t:{w['refreshed_at']}:R>")
+    embeds, chunk = [], ""
+    for line in blocks:
+        if len(chunk) + len(line) + 1 > 3900:
+            embeds.append(chunk)
+            chunk = ""
+        chunk += line + "\n"
+    embeds.append(chunk)
+    out = []
+    for i, text in enumerate(embeds[:10]):
+        e = discord.Embed(description=text.strip(), color=discord.Color.dark_red())
+        if i == 0:
+            e.title = f"{title}: {len(items)}"
+        out.append(e)
+    out[-1].set_footer(text="Список обновляется сам · действия — в меню панели «⋯ Ещё»")
+    return out
+
+
+async def update_lists(client: discord.Client) -> None:
+    active = [w for w in db.all() if w["status"] != "closed" and w["category"] != "personal"]
+    officer_ch = config.OFFICER_WAREHOUSE_CHANNEL_ID
+    targets = {config.SECRETARIUM_CHANNEL_ID: [w for w in active if not (officer_ch and w["category"] == "officer")]}
+    if officer_ch:
+        targets[officer_ch] = [w for w in active if w["category"] == "officer"]
+    for cid, items in targets.items():
+        if not cid:
+            continue
+        channel = client.get_channel(cid)
+        if channel is None:
+            continue
+        title = "🎖️ Офицерские склады" if cid == officer_ch and cid != config.SECRETARIUM_CHANNEL_ID \
+            else "📋 Склады Легиона"
+        embeds = list_embeds(items, title)
+        key = f"list:{cid}"
+        row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        if row:
+            try:
+                await channel.get_partial_message(int(row[0])).edit(embeds=embeds)
+                continue
+            except discord.NotFound:
+                pass
+            except discord.HTTPException as e:
+                log.warning("Список складов не обновился: %s", e)
+                continue
+        try:
+            msg = await channel.send(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as e:
+            log.warning("Список складов не опубликован: %s", e)
+            continue
+        db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, str(msg.id)))
+        db.conn.commit()
+
+
+async def repost_list(client: discord.Client, channel_id: int) -> None:
+    """Перевыложить список в самый низ (после новой панели)."""
+    key = f"list:{channel_id}"
+    row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    channel = client.get_channel(channel_id)
+    if row and channel is not None:
+        try:
+            await channel.get_partial_message(int(row[0])).delete()
+        except discord.HTTPException:
+            pass
+    db.conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+    db.conn.commit()
+    await update_lists(client)
 
 
 def history_embed(wh: dict) -> discord.Embed:
@@ -645,9 +746,9 @@ class PasswordModal(discord.ui.Modal):
         )
         error = await publish_card(interaction.client, wid)
         wh = db.get(wid)
-        text = f"✅ Склад №{wid} «{wh['name']}» зарегистрирован."
-        if jump_url(wh):
-            text += f"\nКарточка: {jump_url(wh)}"
+        text = f"✅ Склад №{wid} «{wh['name']}» зарегистрирован" + (
+            " — он виден только вам и высшему командованию." if wh["category"] == "personal"
+            else " и появится в списке под панелью.")
         if error:
             text += f"\n{error}"
         await interaction.edit_original_response(content=text)
@@ -979,6 +1080,7 @@ async def delete_warehouse(client: discord.Client, user: discord.abc.User, wh: d
     db.conn.execute("DELETE FROM reminder_msgs WHERE warehouse_id = ?", (wh["id"],))
     db.conn.execute("DELETE FROM warehouses WHERE id = ?", (wh["id"],))
     db.conn.commit()
+    schedule_list(client)
 
 
 # ---------- напоминания об обновлении ----------
@@ -1015,6 +1117,8 @@ async def send_reminder(client: discord.Client, wh: dict, stage: int) -> None:
             return
         except discord.HTTPException:
             log.info("Личка владельца склада %s закрыта — пишу в Секретариум", wh["id"])
+            text = (f"⏰ Обновите свой личный склад №{wh['id']} — удалится <t:{expires}:R>. "
+                    "(Откройте личные сообщения от бота — напоминания будут приходить туда.)")
 
     channel = client.get_channel(config.SECRETARIUM_CHANNEL_ID) or await client.fetch_channel(
         config.SECRETARIUM_CHANNEL_ID
@@ -1057,6 +1161,70 @@ def sort_key(w: dict) -> tuple:
     return (w["region"].casefold(), (w["coords"] or "").casefold(), w["name"].casefold())
 
 
+PANEL_ACTIONS = [
+    ("refresh", "Обновил склад", "♻️"),
+    ("pw", "Пароль склада", "🔑"),
+    ("open", "Открыть склад (изменить, статус, журнал)", "📂"),
+    ("delete", "Удалить склад", "🗑️"),
+    ("mine", "Мои склады", "👤"),
+    ("reset", "Сброс складов (Принцепс)", "⚠️"),
+]
+
+
+def picker_items(member: discord.abc.User, action: str) -> list[dict]:
+    checks = {
+        "refresh": lambda w: w["status"] != "closed" and can(member, w, "refresh"),
+        "pw": lambda w: w["status"] != "closed" and can(member, w, "password"),
+        "delete": lambda w: can_delete(member, w),
+        "open": lambda w: can_see(member, w),
+    }
+    ok = checks[action]
+    items = [w for w in db.all() if ok(w)]
+    # свои — первыми, затем по гексу
+    return sorted(items, key=lambda w: (w["owner_id"] != member.id, *sort_key(w)))
+
+
+def wh_option(w: dict) -> discord.SelectOption:
+    place = w["region"] + (f" / {w['coords']}" if w["coords"] else "")
+    hours = max(0, int((time.time() - w["refreshed_at"]) // 3600))
+    return discord.SelectOption(label=f"№{w['id']} {w['name']}"[:100], value=str(w["id"]),
+                                description=f"{place} · обновлён {hours} ч назад"[:100],
+                                emoji=STATUS_DOTS.get(w["status"]) or None)
+
+
+class PickerView(discord.ui.View):
+    """Выбор склада для действия из меню панели. Больше 25 — сначала гекс."""
+
+    def __init__(self, action: str, items: list[dict], region: Optional[str] = None) -> None:
+        super().__init__(timeout=600)
+        self.action, self.items = action, items
+        regions = sorted({w["region"] for w in items}, key=str.casefold)
+        if region is None and len(items) > 25 and len(regions) > 1:
+            sel = discord.ui.Select(placeholder="Сначала выберите гекс",
+                                    options=[discord.SelectOption(label=r[:100], value=r[:100]) for r in regions[:25]])
+            sel.callback = self.pick_region
+        else:
+            shown = [w for w in items if region is None or w["region"] == region][:25]
+            sel = discord.ui.Select(placeholder="Выберите склад", options=[wh_option(w) for w in shown])
+            sel.callback = self.pick
+        self.add_item(sel)
+
+    async def pick_region(self, interaction: discord.Interaction) -> None:
+        region = interaction.data["values"][0]
+        await interaction.response.edit_message(view=PickerView(self.action, self.items, region))
+
+    async def pick(self, interaction: discord.Interaction) -> None:
+        wid = int(interaction.data["values"][0])
+        if self.action == "open":
+            wh = db.get(wid)
+            if wh is None or not can_see(interaction.user, wh):
+                await deny(interaction)
+                return
+            await interaction.response.send_message(embed=card_embed(wh), view=card_view(wh), ephemeral=True)
+            return
+        await on_card_button(interaction, self.action, wid)
+
+
 class PanelView(discord.ui.View):
     """Закреплённая панель «Секретариума»: кнопка «Добавить» и меню. Работает после перезапуска."""
 
@@ -1070,14 +1238,12 @@ class PanelView(discord.ui.View):
             return
         await interaction.response.send_modal(WarehouseForm())
 
-    @discord.ui.select(placeholder="📋 Склады…", custom_id="whp:menu", options=[
-        discord.SelectOption(label="Все склады", value="list", emoji="📋"),
-        discord.SelectOption(label="Мои склады", value="mine", emoji="👤"),
-        discord.SelectOption(label="Сброс складов (Принцепс)", value="reset", emoji="⚠️"),
+    @discord.ui.select(placeholder="⋯ Ещё", custom_id="whp:menu", options=[
+        discord.SelectOption(label=label, value=value, emoji=emoji) for value, label, emoji in PANEL_ACTIONS
     ])
     async def menu(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
         choice = select.values[0]
-        if choice == "list":
+        if choice == "list":  # старые панели
             await self.list_all(interaction)
         elif choice == "mine":
             await self.mine(interaction)
@@ -1086,6 +1252,14 @@ class PanelView(discord.ui.View):
                 await deny(interaction, "⛔ Сброс складов доступен только Принцепсу.")
                 return
             await interaction.response.send_modal(WarResetModal())
+        else:
+            items = picker_items(interaction.user, choice)
+            if not items:
+                await deny(interaction, "Нет складов, с которыми вы можете это сделать.")
+                return
+            label = next(l for v, l, e in PANEL_ACTIONS if v == choice)
+            await interaction.response.send_message(f"**{label}** — выберите склад:",
+                                                    view=PickerView(choice, items), ephemeral=True)
 
     async def list_all(self, interaction: discord.Interaction) -> None:
         if not has(interaction.user, "search"):
@@ -1155,7 +1329,7 @@ class WarResetModal(discord.ui.Modal, title="⚠️ Сброс складов"):
         view = WarResetChoice(self.war.value.strip().lstrip("№#"))
         await interaction.response.send_message(
             f"⚠️ Будут закрыты все открытые склады: **{open_count}**. Перед этим бот сделает резервную копию.\n"
-            "Что сделать с карточками в канале?",
+            "Подтвердите сброс.",
             view=view, ephemeral=True,
         )
 
@@ -1218,7 +1392,7 @@ class WarResetChoice(discord.ui.View):
 
         # 3. Журнал
         summary = (f"⚠️ <t:{int(time.time())}:f> · {user.mention} выполнил **сброс складов** ({label}): "
-                   f"закрыто складов — {closed}, карточки {'удалены' if delete_cards else 'оставлены'}.")
+                   f"закрыто складов — {closed}, список обновлён.")
         if config.AUDIT_CHANNEL_ID:
             channel = client.get_channel(config.AUDIT_CHANNEL_ID)
             if channel is not None:
@@ -1236,13 +1410,9 @@ class WarResetChoice(discord.ui.View):
         text += "\nДанные складов сохранены в базе и журнале."
         await interaction.edit_original_response(content=text)
 
-    @discord.ui.button(label="Закрыть и удалить карточки", emoji="🗑️", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="Закрыть все склады", emoji="⚠️", style=discord.ButtonStyle.danger)
     async def delete(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self._run(interaction, delete_cards=True)
-
-    @discord.ui.button(label="Закрыть, карточки оставить", emoji="📦", style=discord.ButtonStyle.secondary)
-    async def keep(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await self._run(interaction, delete_cards=False)
 
     @discord.ui.button(label="Отмена", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -1254,8 +1424,9 @@ class WarResetChoice(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ СЕКРЕТАРИУМ",
-        description="Учёт складов Легиона. Пароли — только в личку, кнопкой 🔑 на карточке.\n"
-                    "Обновили склад в игре — жмите ♻️.",
+        description="Учёт складов Легиона — список ниже.\n"
+                    "Обновили склад в игре — «⋯ Ещё» → ♻️ «Обновил склад». Пароли приходят только в личку.\n"
+                    "Личные склады видят только их владельцы и высшее командование.",
         color=discord.Color.dark_red(),
     )
 
@@ -1291,23 +1462,36 @@ class Warehouses(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        """Один раз после обновления меню: старые карточки получают новые пункты «⋯ Ещё»."""
-        row = db.conn.execute("SELECT value FROM meta WHERE key = 'menu_version'").fetchone()
-        if row and row[0] == MENU_VERSION:
+        """При запуске: обновить меню закреплённой панели и список складов.
+        Один раз после перехода на список — убрать старые карточки складов из каналов."""
+        if getattr(self, "_started", False):
             return
-        db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('menu_version', ?)", (MENU_VERSION,))
-        db.conn.commit()
-        for wh in db.all():
-            if not (wh["message_id"] and wh["channel_id"]):
-                continue
-            channel = self.bot.get_channel(wh["channel_id"])
-            if channel is None:
-                continue
+        self._started = True
+        row = db.conn.execute("SELECT value FROM meta WHERE key = 'menu_version'").fetchone()
+        if not row or row[0] != MENU_VERSION:
+            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('menu_version', ?)", (MENU_VERSION,))
+            db.conn.commit()
+            for wh in db.all():
+                if wh["message_id"] and wh["channel_id"]:
+                    channel = self.bot.get_channel(wh["channel_id"])
+                    if channel is not None:
+                        try:
+                            await channel.get_partial_message(wh["message_id"]).delete()
+                        except discord.HTTPException:
+                            pass
+                        await asyncio.sleep(0.7)
+                    db.update(wh["id"], touch=False, message_id=None)
+        channel = self.bot.get_channel(config.SECRETARIUM_CHANNEL_ID)
+        if channel is not None:
             try:
-                await channel.get_partial_message(wh["message_id"]).edit(view=card_view(wh))
-            except discord.HTTPException:
-                pass
-            await asyncio.sleep(1)
+                for m in await channel.pins():
+                    if m.author.id == self.bot.user.id and any(
+                            getattr(c, "custom_id", None) == "whp:menu"
+                            for r in m.components for c in getattr(r, "children", [])):
+                        await m.edit(embed=panel_embed(), view=panel_view())
+            except discord.HTTPException as e:
+                log.warning("Панель Секретариума не обновилась: %s", e)
+        await update_lists(self.bot)
 
     async def cog_unload(self) -> None:
         self.reminders.cancel()
@@ -1413,26 +1597,17 @@ class Warehouses(commands.Cog):
                 "но закрепить её не вышло: дайте боту право «Закреплять сообщения» "
                 "(или «Управлять сообщениями») либо закрепите вручную"
             )
+        await repost_list(self.bot, channel.id)  # список — сразу под панелью
         await interaction.followup.send(f"✅ Панель опубликована {note}: {message.jump_url}", ephemeral=True)
 
-    @sklad.command(name="обновить_карточки", description="Перерисовать все карточки складов в текущем виде")
+    @sklad.command(name="обновить_карточки", description="Обновить список складов под панелью")
     async def redraw(self, interaction: discord.Interaction) -> None:
         if not has(interaction.user, "perms"):
             await deny(interaction)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        done = failed = 0
-        for w in db.all():
-            if not w["message_id"]:
-                continue
-            if await publish_card(self.bot, w["id"]):
-                failed += 1
-            else:
-                done += 1
-        text = f"✅ Карточек обновлено: {done}."
-        if failed:
-            text += f" Не удалось: {failed}."
-        await interaction.followup.send(text, ephemeral=True)
+        await update_lists(self.bot)
+        await interaction.followup.send("✅ Список складов обновлён.", ephemeral=True)
 
     @sklad.command(name="журнал", description="Журнал действий со складом")
     @app_commands.describe(номер="Номер склада (№ на карточке)")
