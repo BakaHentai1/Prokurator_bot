@@ -523,9 +523,15 @@ class OrderForm(discord.ui.Modal, title="Новый производственн
             label="…или место текстом" if options else "Куда доставить", max_length=150, required=not options,
             placeholder="Например: Deadlands / Abandoned Ward")
         self.add_item(self.destination)
+        self.priority = discord.ui.Select(options=[
+            discord.SelectOption(label=label, value=key, default=key == "normal") for key, label in PRIORITIES.items()])
+        self.add_item(discord.ui.Label(text="Приоритет", component=self.priority))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         deadline = None
+        if not is_officer(interaction.user):
+            await no_rights(interaction, "⛔ Заказы создают офицеры.")
+            return
         wid = int(self.warehouse.values[0]) if self.warehouse is not None and self.warehouse.values else None
         destination = self.destination.value.strip()
         if wid:
@@ -542,12 +548,25 @@ class OrderForm(discord.ui.Modal, title="Новый производственн
             "destination": destination,
             "warehouse_id": wid or find_warehouse(destination),
             "comment": "",
-            "priority": "normal",
+            "priority": (self.priority.values or ["normal"])[0],
             "deadline": deadline,
             "author_id": interaction.user.id,
         }
-        view = OrderSetupView(draft)
-        await interaction.response.send_message(view.summary(), view=view, ephemeral=True)
+        await interaction.response.send_message("⏳ Публикую…", ephemeral=True)
+        await publish_order(interaction, draft)
+
+
+async def publish_order(interaction: discord.Interaction, draft: dict) -> None:
+    """Сохранить заказ, создать его ветку и обновить список (ответ уже начат)."""
+    oid = db.create(draft)
+    o = db.get(oid)
+    db.log(oid, interaction.user.id, "new")
+    await create_order_thread(interaction.client, o, interaction.channel)
+    schedule_orders_list(interaction.client)
+    tid = order_thread_id(oid)
+    link = f" Ветка заказа: <#{tid}>" if tid else ""
+    await interaction.edit_original_response(content=f"✅ Заказ №{oid} добавлен в список заказов.{link}")
+    log.info("Заказ %s создан (%s)", oid, interaction.user)
 
 
 class OrderSetupView(discord.ui.View):
