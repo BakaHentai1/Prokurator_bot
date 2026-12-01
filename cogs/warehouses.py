@@ -83,9 +83,9 @@ def default_permissions() -> dict[str, list[int]]:
         (config.SENATE_ROLE_ID, all_but_perms),
         (config.CONSUL_ROLE_ID, all_but_perms),
         (config.LEGATE_ROLE_ID, ["search", "create", "password", "officer", "edit", "set_password", "audit"]),
-        (config.CENTURION_ROLE_ID, ["search", "password", "officer"]),
+        (config.CENTURION_ROLE_ID, ["search", "create", "password", "officer"]),
         (config.FABRUM_ROLE_ID, ["search", "create", "password"]),
-        (config.MEMBER_ROLE_ID, ["search"]),
+        (config.MEMBER_ROLE_ID, ["search", "create"]),
     ]
     result: dict[str, list[int]] = {a: [] for a in ACTIONS}
     for role_id, actions in ranks:
@@ -1476,6 +1476,13 @@ class Warehouses(commands.Cog):
         if getattr(self, "_started", False):
             return
         self._started = True
+        # Один раз: создавать склады могут все легионеры (в т. ч. Центурионы)
+        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'perm_create_all'").fetchone():
+            for role_id in (config.MEMBER_ROLE_ID, config.CENTURION_ROLE_ID):
+                if role_id:
+                    db.grant("create", role_id)
+            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('perm_create_all', '1')")
+            db.conn.commit()
         row = db.conn.execute("SELECT value FROM meta WHERE key = 'menu_version'").fetchone()
         if not row or row[0] != MENU_VERSION:
             db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('menu_version', ?)", (MENU_VERSION,))
