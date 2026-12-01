@@ -85,8 +85,6 @@ def default_permissions() -> dict[str, list[int]]:
         (config.CONSUL_ROLE_ID, all_but_perms),
         (config.LEGATE_ROLE_ID, ["search", "create", "password", "officer", "edit", "set_password", "audit"]),
         (config.CENTURION_ROLE_ID, ["search", "create", "password", "officer"]),
-        (config.FABRUM_ROLE_ID, ["search", "create", "password"]),
-        (config.MEMBER_ROLE_ID, ["search", "create"]),
     ]
     result: dict[str, list[int]] = {a: [] for a in ACTIONS}
     for role_id, actions in ranks:
@@ -265,6 +263,11 @@ def has(member: discord.abc.User, action: str) -> bool:
         return True
     allowed = db.permissions().get(action, set())
     return any(role.id in allowed for role in member.roles)
+
+
+def has_access(member: discord.abc.User) -> bool:
+    """Есть хоть какое-то право в Секретариуме (Центурион и выше)."""
+    return any(has(member, a) for a in ACTIONS)
 
 
 def is_owner(member: discord.abc.User, wh: dict) -> bool:
@@ -1384,6 +1387,9 @@ class PanelView(discord.ui.View):
         await self.pick(interaction, "delete")
 
     async def pick(self, interaction: discord.Interaction, action: str) -> None:
+        if not has_access(interaction.user):
+            await deny(interaction, "⛔ Секретариум — для Центурионов и выше.")
+            return
         items = picker_items(interaction.user, action)
         if not items:
             await deny(interaction, "Нет складов, с которыми вы можете это сделать.")
@@ -1396,6 +1402,9 @@ class PanelView(discord.ui.View):
     ])
     async def menu(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
         choice = select.values[0]
+        if not has_access(interaction.user):
+            await deny(interaction, "⛔ Секретариум — для Центурионов и выше.")
+            return
         if choice == "list":  # старые панели
             await self.list_all(interaction)
         elif choice == "mine":
@@ -1614,12 +1623,14 @@ class Warehouses(commands.Cog):
         if getattr(self, "_started", False):
             return
         self._started = True
-        # Один раз: создавать склады могут все легионеры (в т. ч. Центурионы)
-        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'perm_create_all'").fetchone():
-            for role_id in (config.MEMBER_ROLE_ID, config.CENTURION_ROLE_ID):
+        # Один раз: Секретариум — только старше Фабрумов (Центурион и выше)
+        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'perm_officers_only'").fetchone():
+            if config.CENTURION_ROLE_ID:
+                db.grant("create", config.CENTURION_ROLE_ID)
+            for role_id in (config.MEMBER_ROLE_ID, config.FABRUM_ROLE_ID):
                 if role_id:
-                    db.grant("create", role_id)
-            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('perm_create_all', '1')")
+                    db.conn.execute("DELETE FROM permissions WHERE role_id = ?", (role_id,))
+            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('perm_officers_only', '1')")
             db.conn.commit()
         row = db.conn.execute("SELECT value FROM meta WHERE key = 'menu_version'").fetchone()
         if not row or row[0] != MENU_VERSION:

@@ -331,11 +331,7 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
     if o["status"] in ("delivered", "cancelled"):
         await close_order_thread(interaction.client, oid, o["status"])
     schedule_orders_list(interaction.client)
-    if interaction.message is not None and o["message_id"] and interaction.message.id == o["message_id"]:
-        await interaction.response.edit_message(embed=order_embed(o), view=order_view(o))  # старая карточка
-    else:
-        await interaction.response.edit_message(
-            content=f"✅ Заказ №{oid}: {STATUSES[o['status']][0]}", embed=None, view=None)
+    await interaction.response.edit_message(content=None, embed=order_embed(o), view=order_view(o))
 
 
 # ---------- приватная ветка заказа ----------
@@ -571,7 +567,7 @@ def orders_embeds() -> list[discord.Embed]:
     embeds.append(chunk)
     out = [discord.Embed(description=t.strip(), color=discord.Color.orange()) for t in embeds[:10]]
     out[0].title = f"📋 Заказы: {len(items)}"
-    out[-1].set_footer(text="Список обновляется сам · действия — кнопками на панели")
+    out[-1].set_footer(text="Список обновляется сам · взять заказ — «📋 Список заказов» на панели")
     return out
 
 
@@ -615,6 +611,7 @@ async def repost_orders_list(client: discord.Client) -> None:
 
 
 ORDER_ACTIONS = {
+    "open": "📋 Заказы",
     "take": "🙋 Взять заказ",
     "next": "⏩ Следующий этап",
     "drop": "↩️ Отказаться от заказа",
@@ -633,6 +630,7 @@ def pick_orders(member: discord.abc.User, act: str) -> list[dict]:
         items = [o for o in items if member.id in db.takers(o["id"])]
     elif act == "cancel":
         items = [o for o in items if can_cancel(member, o)]
+    # "open" — все открытые
     return sorted(items, key=lambda o: (PRIORITY_ORDER.get(o["priority"], 1), o["id"]))[:25]
 
 
@@ -657,6 +655,9 @@ class OrderPickView(discord.ui.View):
         if o is None or o["status"] not in OPEN:
             await interaction.response.edit_message(content="Заказ уже закрыт.", view=None)
             return
+        if self.act == "open":  # карточка заказа с кнопками — видна только нажавшему
+            await interaction.response.edit_message(content=None, embed=order_embed(o), view=order_view(o))
+            return
         act = NEXT_STEP[o["status"]][0] if self.act == "next" else self.act
         await on_order_button(interaction, oid, act)
 
@@ -664,7 +665,8 @@ class OrderPickView(discord.ui.View):
 async def ask_order(interaction: discord.Interaction, act: str) -> None:
     items = pick_orders(interaction.user, act)
     if not items:
-        text = {"take": "Нет заказов, которые можно взять.", "drop": "Вы не взяли ни одного заказа.",
+        text = {"open": "Открытых заказов нет.",
+                "take": "Нет заказов, которые можно взять.", "drop": "Вы не взяли ни одного заказа.",
                 "next": "Нет заказов, которые вы ведёте.", "cancel": "Нет заказов, которые вы можете отменить."}[act]
         await interaction.response.send_message(text, ephemeral=True)
         return
@@ -901,6 +903,9 @@ async def mpf_tick(client: discord.Client) -> None:
 class PrefecturePanel(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
+
+    async def open_orders(self, interaction: discord.Interaction) -> None:
+        await ask_order(interaction, "open")
 
     async def take_order(self, interaction: discord.Interaction) -> None:
         await ask_order(interaction, "take")

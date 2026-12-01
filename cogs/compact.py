@@ -94,17 +94,14 @@ def prefecture_panel() -> type[MenuPanel]:
         old_cls = PrefecturePanel
         menu_id = "pref:menu"
         placeholder = "🏭 Префектура…"
-        button = ("Новый заказ", "➕", "new", "pref:new2")
+        button = ("Добавить заказ", "➕", "new", "pref:new2")
         extra_buttons = [
-            ("Взять", "🙋", "take_order", "pref:take"),
-            ("Следующий этап", "⏩", "next_order", "pref:next"),
+            ("Удалить заказ", "🗑️", "cancel_order", "pref:del"),
+            ("Список заказов", "📋", "open_orders", "pref:list2"),
         ]
         options = [
-            ("Отказаться от заказа", "↩️", "drop_order"),
-            ("Отменить заказ", "🚫", "cancel_order"),
             ("Мои заказы", "👤", "mine"),
             ("Сбор на добычу (офицеры)", "⛏️", "gathering"),
-            ("Ресурсы", "📦", "resources"),
         ]
     return PrefectureMenu
 
