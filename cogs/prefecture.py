@@ -523,9 +523,6 @@ class OrderForm(discord.ui.Modal, title="Новый производственн
             label="…или место текстом" if options else "Куда доставить", max_length=150, required=not options,
             placeholder="Например: Deadlands / Abandoned Ward")
         self.add_item(self.destination)
-        self.comment = discord.ui.TextInput(label="Комментарий (необязательно)", style=discord.TextStyle.paragraph,
-                                            max_length=500, required=False)
-        self.add_item(self.comment)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         deadline = None
@@ -544,7 +541,7 @@ class OrderForm(discord.ui.Modal, title="Новый производственн
             "items": self.items.value.strip(),
             "destination": destination,
             "warehouse_id": wid or find_warehouse(destination),
-            "comment": self.comment.value.strip(),
+            "comment": "",
             "priority": "normal",
             "deadline": deadline,
             "author_id": interaction.user.id,
