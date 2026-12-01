@@ -530,15 +530,26 @@ async def _drop_system_message(channel) -> None:
         pass
 
 
-async def add_command(thread, wh: dict) -> None:
-    """Добавить в ветку владельца, Принцепса и Консулов (без пинга) — ветка появится у них слева."""
-    if _meta_get(f"wh_joined:{wh['id']}") == str(thread.id):
-        return
-    roles = {config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID} - {0, None}
+def thread_roles(wh: dict) -> set[int]:
+    """Кого добавлять в ветку склада."""
+    command = {config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID}
+    if wh["category"] == "personal":
+        return command - {0, None}
+    officers = command | {config.SENATE_ROLE_ID, config.LEGATE_ROLE_ID, config.CENTURION_ROLE_ID,
+                          *config.REVIEWER_ROLE_IDS}
+    if wh["category"] != "officer":
+        officers.add(config.FABRUM_ROLE_ID)
+    return officers - {0, None}
+
+
+async def _add_people(thread, wh: dict, mark: str) -> None:
+    roles = thread_roles(wh)
     guild = thread.guild
     people = {wh["owner_id"]}
     if guild is not None:
-        people |= {m.id for m in guild.members if any(r.id in roles for r in m.roles)}
+        people |= {m.id for m in guild.members if not m.bot and (
+            any(r.id in roles for r in m.roles)
+            or (wh["category"] != "personal" and any("префект" in r.name.casefold() for r in m.roles)))}
         if guild.owner_id:
             people.add(guild.owner_id)
     for uid in people:
@@ -546,7 +557,18 @@ async def add_command(thread, wh: dict) -> None:
             await thread.add_user(discord.Object(id=uid))
         except discord.HTTPException:
             pass
-    _meta_set(f"wh_joined:{wh['id']}", str(thread.id))
+        await asyncio.sleep(0.3)
+    _meta_set(f"wh_joined:{wh['id']}", mark)
+
+
+async def add_command(thread, wh: dict) -> None:
+    """Добавить в ветку (без пинга) владельца и нужные звания — ветка появится у них слева.
+    Личный склад — командование; офицерский — офицеры; общий — офицеры и Фабрумы. Идёт в фоне."""
+    mark = f"{thread.id}:v2:{wh['category']}"
+    if _meta_get(f"wh_joined:{wh['id']}") in (mark, mark + ":busy"):
+        return
+    _meta_set(f"wh_joined:{wh['id']}", mark + ":busy")
+    asyncio.get_running_loop().create_task(_add_people(thread, wh, mark))
 
 
 async def delete_thread(client: discord.Client, wid: int) -> None:
@@ -1827,8 +1849,11 @@ class Warehouses(commands.Cog):
                             pass
                         await asyncio.sleep(0.7)
                     db.update(wh["id"], touch=False, message_id=None)
-        if _meta_get("cards_v") != "3":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "3")
+        # недоделанные после перезапуска добавления людей в ветки — повторить
+        db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
+        db.conn.commit()
+        if _meta_get("cards_v") != "4":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "4")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
