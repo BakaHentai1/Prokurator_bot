@@ -98,10 +98,10 @@ def prefecture_panel() -> type[MenuPanel]:
         extra_buttons = [
             ("Добавить технику", "🚜", "add_vehicle", "pref:veh"),
             ("Получить заказ", "📥", "join_orders", "pref:join2"),
+            ("Не нажимать!!!", "⚠️", "reset_orders", "pref:reset"),
         ]
         options = [
             ("Сбор на добычу (офицеры)", "⛏️", "gathering"),
-            ("Сброс заказов (Принцепс)", "⚠️", "reset_orders"),
         ]
     return PrefectureMenu
 

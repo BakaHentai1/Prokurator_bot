@@ -1155,7 +1155,7 @@ class PrefecturePanel(discord.ui.View):
     async def reset_orders(self, interaction: discord.Interaction) -> None:
         from cogs.warehouses import can_reset
         if not can_reset(interaction.user):
-            await no_rights(interaction, "⛔ Сброс заказов доступен только Принцепсу.")
+            await no_rights(interaction, "Я же сказал не нажимай! 😤")
             return
         await interaction.response.send_modal(OrdersResetModal())
 
