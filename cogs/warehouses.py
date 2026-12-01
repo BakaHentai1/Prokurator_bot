@@ -558,6 +558,7 @@ async def _add_people(thread, wh: dict, mark: str) -> None:
         except discord.HTTPException:
             pass
         await asyncio.sleep(0.3)
+    drop_added_later(thread)
     _meta_set(f"wh_joined:{wh['id']}", mark)
 
 
@@ -1544,6 +1545,28 @@ def wh_option(w: dict) -> discord.SelectOption:
                                 emoji=STATUS_DOTS.get(w["status"]) or None)
 
 
+_cleanup_pending: set[int] = set()
+
+
+def drop_added_later(thread, delay: int = 60) -> None:
+    """Через минуту убрать из ветки служебные «… добавил … в ветку»."""
+    if thread.id in _cleanup_pending:
+        return
+    _cleanup_pending.add(thread.id)
+
+    async def run() -> None:
+        await asyncio.sleep(delay)
+        _cleanup_pending.discard(thread.id)
+        try:
+            async for m in thread.history(limit=50):
+                if m.type == discord.MessageType.recipient_add:
+                    await m.delete()
+                    await asyncio.sleep(0.5)
+        except discord.HTTPException:
+            pass
+    asyncio.get_running_loop().create_task(run())
+
+
 async def join_threads(interaction: discord.Interaction, wids: list[int]) -> None:
     """Добавить человека в ветки выбранных складов — они появятся у него слева."""
     await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1560,6 +1583,7 @@ async def join_threads(interaction: discord.Interaction, wids: list[int]) -> Non
             if thread.archived:
                 await thread.edit(archived=False, locked=True)
             await thread.add_user(interaction.user)
+            drop_added_later(thread)
             done.append(f"<#{thread.id}>")
         except (discord.HTTPException, AttributeError):
             failed.append(f"№{wid}")
