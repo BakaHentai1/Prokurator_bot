@@ -461,8 +461,9 @@ def card_view(wh: dict) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     if wh["status"] != "closed":
         view.add_item(CardButton("refresh", wh["id"], "Обновить", "♻️", discord.ButtonStyle.primary, 0))
+        view.add_item(CardButton("edit", wh["id"], "Изменить", "✏️", discord.ButtonStyle.secondary, 0))
+    view.add_item(CardButton("log", wh["id"], "Журнал", "📜", discord.ButtonStyle.secondary, 0))
     view.add_item(CardButton("delete", wh["id"], "Удалить", "🗑️", discord.ButtonStyle.danger, 0))
-    view.add_item(CardMenu(wh["id"], closed=wh["status"] == "closed"))
     return view
 
 
@@ -2031,8 +2032,8 @@ class Warehouses(commands.Cog):
         # недоделанные после перезапуска добавления людей в ветки — повторить
         db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
         db.conn.commit()
-        if _meta_get("cards_v") != "10":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "10")
+        if _meta_get("cards_v") != "11":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "11")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
