@@ -7,7 +7,7 @@
 2. Голосование: тайное, можно отметить столько кандидатов, сколько мест.
    Если кандидатов не больше, чем мест, — избираются без голосования.
 3. Итоги публикуются сами. Роль выдаётся после «Утвердить» Принцепса (или администратора).
-Виды выборов: «Консул» (до 2 мест, кандидаты — только старше легионера),
+Виды выборов: «Консул» (до 2 мест, кандидаты — только офицеры, Центурион и выше),
 «Легат» (до 5 мест, выдвигаться могут все легионеры) и «Другие» (свои настройки).
 Голосуют все легионеры (или только офицеры — по выбору).
 
@@ -425,7 +425,7 @@ async def on_nominate(interaction: discord.Interaction, eid: int) -> None:
         await interaction.response.send_message("Выдвижение закрыто.", ephemeral=True)
         return
     if not can_nominate(interaction.user, e):
-        who = "звания старше легионера" if e["nominees"] == "senior" else "участники этих выборов"
+        who = "офицеры (Центурион и выше)" if e["nominees"] == "senior" else "участники этих выборов"
         await interaction.response.send_message(f"⛔ На эту должность могут выдвигаться только {who}.",
                                                 ephemeral=True)
         return
@@ -583,7 +583,7 @@ class ElectionTypeView(discord.ui.View):
 
     @discord.ui.select(placeholder="Какие выборы?", options=[
         discord.SelectOption(label="Консул", value="consul", emoji="🏛️",
-                             description="До 2 мест · кандидаты — только старше легионера"),
+                             description="До 2 мест · кандидаты — Центурион и выше"),
         discord.SelectOption(label="Легат", value="legate", emoji="⚔️",
                              description="До 5 мест · выдвигаться могут все легионеры"),
         discord.SelectOption(label="Другие выборы", value="other", emoji="✏️",
