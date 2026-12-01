@@ -690,6 +690,22 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
 
 
 async def update_lists(client: discord.Client) -> None:
+    """Списка складов больше нет — склады видны веткам канала. Убираем старое сообщение-список."""
+    for cid in {config.SECRETARIUM_CHANNEL_ID, config.OFFICER_WAREHOUSE_CHANNEL_ID} - {0, None}:
+        key = f"list:{cid}"
+        value = _meta_get(key)
+        if not value:
+            continue
+        channel = client.get_channel(cid)
+        if channel is not None:
+            try:
+                await channel.get_partial_message(int(value)).delete()
+            except discord.HTTPException:
+                pass
+        _meta_set(key, None)
+
+
+async def _old_update_lists(client: discord.Client) -> None:
     active = [w for w in db.all() if w["status"] != "closed" and w["category"] != "personal"]
     officer_ch = config.OFFICER_WAREHOUSE_CHANNEL_ID
     targets = {config.SECRETARIUM_CHANNEL_ID: [w for w in active if not (officer_ch and w["category"] == "officer")]}
@@ -891,7 +907,7 @@ class PasswordModal(discord.ui.Modal):
         wh = db.get(wid)
         text = f"✅ Склад №{wid} «{wh['name']}» зарегистрирован" + (
             " — он виден только вам и высшему командованию." if wh["category"] == "personal"
-            else " и появится в списке под панелью.")
+            else " — у него своя ветка в канале.")
         if thread_id(wid):
             text += f"\nВетка склада: <#{thread_id(wid)}>"
         if error:
@@ -1726,7 +1742,7 @@ class WarResetChoice(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ СЕКРЕТАРИУМ",
-        description="Учёт складов Легиона — список ниже.\n"
+        description="Учёт складов Легиона: у каждого склада — своя ветка (список веток — значок 🧵 вверху канала).\n"
                     "Обновили склад в игре — жмите ♻️ «Обновить». Пароль — «⋯ Ещё» → 🔑, приходит только в личку.\n"
                     "Личные склады видят только их владельцы и высшее командование.",
         color=discord.Color.dark_red(),
