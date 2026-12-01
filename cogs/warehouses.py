@@ -393,8 +393,8 @@ def card_embed(wh: dict) -> discord.Embed:
         lines.append(tail)
     if wh["comment"]:
         lines.append(f"💬 {wh['comment'][:200]}")
-    if wh["category"] == "personal":
-        lines.append("🔒 пароль — только владельцу")
+    if wh["status"] != "closed" and wh["password"]:
+        lines.append(f"🔑 Пароль: ||{wh['password']}||")
     e = discord.Embed(title=f"{STATUS_DOTS.get(wh['status'], '')} {title}", description="\n".join(lines),
                       color=color)
     return e
@@ -464,7 +464,6 @@ class CardMenu(discord.ui.DynamicItem[discord.ui.Select], template=r"whm:(?P<wid
 def card_view(wh: dict) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     if wh["status"] != "closed":
-        view.add_item(CardButton("pw", wh["id"], "Пароль", "🔑", discord.ButtonStyle.success, 0))
         view.add_item(CardButton("refresh", wh["id"], "Обновить", "♻️", discord.ButtonStyle.primary, 0))
     view.add_item(CardButton("delete", wh["id"], "Удалить", "🗑️", discord.ButtonStyle.danger, 0))
     view.add_item(CardMenu(wh["id"], closed=wh["status"] == "closed"))
@@ -1193,28 +1192,9 @@ async def on_card_button(interaction: discord.Interaction, action: str, wid: int
         if wh["status"] == "closed" or not can(member, wh, "password"):
             await deny(interaction)
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        text = (
-            f"🔑 **Склад №{wh['id']} · {wh['name']}**\n"
-            f"Гекс: {wh['region']}" + (f", регион: {wh['coords']}" if wh["coords"] else "") + "\n"
-            f"Пароль: ||{wh['password']}||\n\n"
-            "Не пересылайте пароль в общие каналы."
-        )
-        try:
-            shot = screen_path(wh["id"])
-            if shot:
-                await member.send(text, file=discord.File(shot, filename=f"screen{shot.suffix}"))
-            else:
-                await member.send(text)
-        except (discord.Forbidden, discord.HTTPException):
-            await interaction.followup.send(
-                "Не удалось написать вам в личку. Разрешите личные сообщения от участников сервера "
-                "и нажмите «Пароль» ещё раз.",
-                ephemeral=True,
-            )
-            return
+        await interaction.response.send_message(
+            f"🔑 **Склад №{wh['id']} · {wh['name']}** — пароль: ||{wh['password']}||", ephemeral=True)
         await audit(interaction.client, member, wh, "password_view")
-        await interaction.followup.send("📨 Пароль отправлен вам в личные сообщения.", ephemeral=True)
 
     elif action == "edit":
         if not can(member, wh, "edit"):
@@ -1904,7 +1884,7 @@ def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ СЕКРЕТАРИУМ",
         description="Учёт складов Легиона: у каждого склада — своя ветка (список веток — значок 🧵 вверху канала).\n"
-                    "В ветке склада: 🔑 пароль (приходит в личку), ♻️ обновить, ⋯ ещё — изменить или удалить.\n"
+                    "В ветке склада — пароль, ♻️ обновить, 🗑️ удалить, ⋯ ещё — изменить.\n"
                     "Личные склады видят только их владельцы и высшее командование.",
         color=discord.Color.dark_red(),
     )
@@ -2001,8 +1981,8 @@ class Warehouses(commands.Cog):
         # недоделанные после перезапуска добавления людей в ветки — повторить
         db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
         db.conn.commit()
-        if _meta_get("cards_v") != "7":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "7")
+        if _meta_get("cards_v") != "8":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "8")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
