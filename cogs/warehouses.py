@@ -401,12 +401,10 @@ MENU_OPEN = [
     ("status", "Статус / категория", "📊"),
     ("screen", "Скриншот склада", "📷"),
     ("log", "Журнал", "📜"),
-    ("delete", "Удалить склад", "🗑️"),
 ]
 MENU_CLOSED = [
     ("status", "Статус / категория", "📊"),
     ("log", "Журнал", "📜"),
-    ("delete", "Удалить склад", "🗑️"),
 ]
 MENU_VERSION = "3"  # меняется, когда в меню карточки добавляются пункты — старые карточки обновятся при запуске
 
@@ -462,6 +460,7 @@ def card_view(wh: dict) -> discord.ui.View:
     if wh["status"] != "closed":
         view.add_item(CardButton("pw", wh["id"], "Пароль", "🔑", discord.ButtonStyle.success, 0))
         view.add_item(CardButton("refresh", wh["id"], "Обновить", "♻️", discord.ButtonStyle.primary, 0))
+    view.add_item(CardButton("delete", wh["id"], "Удалить", "🗑️", discord.ButtonStyle.danger, 0))
     view.add_item(CardMenu(wh["id"], closed=wh["status"] == "closed"))
     return view
 
@@ -1202,7 +1201,7 @@ async def on_card_button(interaction: discord.Interaction, action: str, wid: int
 
     elif action == "delete":
         if not can_delete(member, wh):
-            await deny(interaction, "⛔ Удалить склад могут его владелец, Консулы и Принцепс.")
+            await deny(interaction, "⛔ Удалить склад могут его владелец и старшие офицеры.")
             return
         await interaction.response.send_modal(DeleteModal(wh["id"], wh["name"]))
 
@@ -1331,10 +1330,10 @@ async def ask_screen(interaction: discord.Interaction, wh: dict) -> None:
 
 
 def can_delete(member: discord.abc.User, wh: dict) -> bool:
-    """Владелец склада, Консулы, Принцепс (и владелец сервера)."""
-    return (is_owner(member, wh) or can_reset(member)
-            or (bool(config.CONSUL_ROLE_ID) and any(r.id == config.CONSUL_ROLE_ID
-                                                    for r in getattr(member, "roles", []))))
+    """Владелец склада и старшие офицеры: Принцепс, Консулы, Сенат (и администраторы)."""
+    senior = {config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID, config.SENATE_ROLE_ID} - {0, None}
+    return (is_owner(member, wh) or can_reset(member) or is_admin(member)
+            or any(r.id in senior for r in getattr(member, "roles", [])))
 
 
 class DeleteModal(discord.ui.Modal):
@@ -1808,10 +1807,11 @@ class Warehouses(commands.Cog):
                             pass
                         await asyncio.sleep(0.7)
                     db.update(wh["id"], touch=False, message_id=None)
-        if not _meta_get("threads_v1"):
+        if _meta_get("cards_v") != "2":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "2")
             _meta_set("threads_v1", "1")
             for wh in db.all():
-                if wh["status"] != "closed" and not thread_id(wh["id"]):
+                if wh["status"] != "closed":
                     await publish_card(self.bot, wh["id"])
                     await asyncio.sleep(1.5)
         channel = self.bot.get_channel(config.SECRETARIUM_CHANNEL_ID)
