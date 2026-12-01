@@ -274,6 +274,14 @@ def is_owner(member: discord.abc.User, wh: dict) -> bool:
     return wh["owner_id"] == member.id
 
 
+def is_fabrum_plus(member: discord.abc.User) -> bool:
+    """Фабрум и выше (включая Префекта)."""
+    roles = {config.FABRUM_ROLE_ID, config.CENTURION_ROLE_ID, config.LEGATE_ROLE_ID, config.SENATE_ROLE_ID,
+             config.CONSUL_ROLE_ID, config.PRINCEPS_ROLE_ID, *config.REVIEWER_ROLE_IDS} - {0, None}
+    return is_admin(member) or any(r.id in roles or "префект" in r.name.casefold()
+                                   for r in getattr(member, "roles", []))
+
+
 def is_high(member: discord.abc.User) -> bool:
     """Высшее командование: Принцепс, Консулы, администраторы сервера."""
     roles = {config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID} - {0, None}
@@ -398,7 +406,6 @@ MENU_OPEN = [
     ("owner", "Сменить владельца", "👤"),
     ("setpw", "Сменить пароль", "🔄"),
     ("status", "Статус / категория", "📊"),
-    ("screen", "Скриншот склада", "📷"),
     ("log", "Журнал", "📜"),
 ]
 MENU_CLOSED = [
@@ -619,8 +626,8 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
     embed, view = card_embed(wh), card_view(wh)
     try:
         if thread is not None:
-            if thread.archived or not thread.locked:
-                await thread.edit(archived=False, locked=True)
+            if thread.archived or thread.locked:
+                await thread.edit(archived=False, locked=False)
             if thread.name != thread_name(wh):
                 await thread.edit(name=thread_name(wh))
             await add_command(thread, wh)
@@ -647,10 +654,6 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
         _meta_set(f"wh_thread:{wid}", str(thread.id))
         if not private:
             await _drop_system_message(target)
-        try:  # писать в ветку могут только админы и те, у кого «Управлять ветками» (Консулы)
-            await thread.edit(locked=True)
-        except discord.HTTPException:
-            pass
         await add_command(thread, wh)
         intro = f"<@{wh['owner_id']}>"
         if private:
@@ -1474,7 +1477,7 @@ async def send_reminder(client: discord.Client, wh: dict, stage: int) -> None:
     channel = await _get_thread(client, thread_id(wh["id"]))
     if channel is not None and channel.archived:
         try:
-            await channel.edit(archived=False, locked=True)
+            await channel.edit(archived=False)
         except discord.HTTPException:
             pass
     if channel is None:
@@ -1587,7 +1590,7 @@ async def join_threads(interaction: discord.Interaction, wids: list[int]) -> Non
             thread = await _get_thread(interaction.client, thread_id(wid))
         try:
             if thread.archived:
-                await thread.edit(archived=False, locked=True)
+                await thread.edit(archived=False)
             await thread.add_user(interaction.user)
             drop_added_later(thread)
             done.append(f"<#{thread.id}>")
@@ -1894,6 +1897,35 @@ class Warehouses(commands.Cog):
         self.reminders.start()
 
     @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        """В ветке склада: скриншоты могут кидать Фабрумы и выше, текст — только Консулы, Принцепс и админы."""
+        if message.author.bot or not isinstance(message.channel, discord.Thread) or message.guild is None:
+            return
+        if not self.bot.intents.message_content:
+            return  # без чтения сообщений бот не видит вложений — ничего не трогаем
+        if message.type not in (discord.MessageType.default, discord.MessageType.reply):
+            return
+        row = db.conn.execute("SELECT key FROM meta WHERE key LIKE 'wh_thread:%' AND value = ?",
+                              (str(message.channel.id),)).fetchone()
+        if not row:
+            return
+        member = message.author
+        if is_high(member):
+            return
+        has_image = any((a.content_type or "").startswith("image/") for a in message.attachments)
+        if has_image and is_fabrum_plus(member):
+            return
+        try:
+            await message.delete()
+            from cogs.janitor import later
+            later(await message.channel.send(
+                f"{member.mention} в ветке склада можно только присылать скриншоты"
+                + ("" if is_fabrum_plus(member) else " (Фабрум и выше)") + ".",
+                allowed_mentions=discord.AllowedMentions(users=True)), 30)
+        except discord.HTTPException:
+            pass
+
+    @commands.Cog.listener()
     async def on_ready(self) -> None:
         """При запуске: обновить меню закреплённой панели и список складов.
         Один раз после перехода на список — убрать старые карточки складов из каналов."""
@@ -1926,8 +1958,8 @@ class Warehouses(commands.Cog):
         # недоделанные после перезапуска добавления людей в ветки — повторить
         db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
         db.conn.commit()
-        if _meta_get("cards_v") != "6":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "6")
+        if _meta_get("cards_v") != "7":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "7")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
