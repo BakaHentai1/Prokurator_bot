@@ -93,7 +93,30 @@ async def _webhook_send(self, *args, **kwargs):
     return msg if asked_wait else None
 
 
+async def _report(interaction: discord.Interaction, error: Exception, where: str) -> None:
+    """Вместо немой «Ошибки взаимодействия» — понятное сообщение и запись в консоль."""
+    log.error("Ошибка в %s (%s): %r", where, interaction.user, error, exc_info=error)
+    text = f"⚠️ Что-то пошло не так: `{type(error).__name__}: {str(error)[:150]}`\nПокажите это Принцепсу."
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(text, ephemeral=True)
+        else:
+            await interaction.response.send_message(text, ephemeral=True)
+    except discord.HTTPException:
+        pass
+
+
+async def _view_error(self, interaction, error, item):
+    await _report(interaction, error, f"кнопке/меню {getattr(item, 'custom_id', item)}")
+
+
+async def _modal_error(self, interaction, error):
+    await _report(interaction, error, f"окне «{self.title}»")
+
+
 def install() -> None:
+    discord.ui.View.on_error = _view_error
+    discord.ui.Modal.on_error = _modal_error
     discord.InteractionResponse.send_message = _send_message
     discord.InteractionResponse.edit_message = _edit_message
     discord.InteractionResponse.defer = _defer
