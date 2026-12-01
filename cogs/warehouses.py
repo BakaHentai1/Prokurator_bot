@@ -756,6 +756,8 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
     if not items:
         return [discord.Embed(title=title, description="Складов пока нет.", color=discord.Color.dark_red())]
     blocks, region = [], None
+    personal = [w for w in items if w["category"] == "personal"]
+    items = [w for w in items if w["category"] != "personal"]
     for w in sorted(items, key=sort_key):
         if w["region"] != region:
             region = w["region"]
@@ -769,6 +771,13 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
         if thread_id(w["id"]):
             name = f"[**{w['name']}**](https://discord.com/channels/{config.GUILD_ID}/{thread_id(w['id'])})"
         blocks.append(f"{mark} №{w['id']} {name}{shot}{place} · <@{w['owner_id']}> · {left_text(w)}")
+    if personal:  # личные — отдельно и без места (место видят только владелец и командование в ветке)
+        blocks.append("\n**👤 Личные склады**")
+        for w in sorted(personal, key=lambda x: x["name"].casefold()):
+            name = f"**{w['name']}**"
+            if thread_id(w["id"]):
+                name = f"[**{w['name']}**](https://discord.com/channels/{config.GUILD_ID}/{thread_id(w['id'])})"
+            blocks.append(f"{STATUS_DOTS.get(w['status'], '')}🔒 №{w['id']} {name} · <@{w['owner_id']}> · {left_text(w)}")
     embeds, chunk = [], ""
     for line in blocks:
         if len(chunk) + len(line) + 1 > 3900:
@@ -780,7 +789,7 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
     for i, text in enumerate(embeds[:10]):
         e = discord.Embed(description=text.strip(), color=discord.Color.dark_red())
         if i == 0:
-            e.title = f"{title}: {len(items)}"
+            e.title = f"{title}: {len(items) + len(personal)}"
         out.append(e)
     out[-1].set_footer(text="Список обновляется сам · нажмите на название — откроется ветка склада")
     return out
@@ -788,7 +797,7 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
 
 async def update_lists(client: discord.Client) -> None:
     """Список складов под панелью (без паролей). Название — ссылка на ветку склада."""
-    active = [w for w in db.all() if w["status"] != "closed" and w["category"] != "personal"]
+    active = [w for w in db.all() if w["status"] != "closed"]
     officer_ch = config.OFFICER_WAREHOUSE_CHANNEL_ID
     vehicles = [w for w in active if w["category"] == "vehicle"]
     active = [w for w in active if w["category"] != "vehicle"]
