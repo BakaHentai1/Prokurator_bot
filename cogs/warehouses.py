@@ -825,17 +825,34 @@ def history_embed(wh: dict) -> discord.Embed:
 
 # ---------- создание склада ----------
 
-class WarehouseForm(discord.ui.Modal, title="Новый склад · шаг 1 из 2"):
-    name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
-    region = discord.ui.TextInput(label="Гекс", placeholder="Например: Deadlands", max_length=60)
-    coords = discord.ui.TextInput(
-        label="Регион", placeholder="Например: Abandoned Ward", max_length=60, required=False
-    )
-    password = discord.ui.TextInput(label="Пароль склада", max_length=64)
-    created_ago = discord.ui.TextInput(
-        label="Создан в игре примерно … часов назад",
-        placeholder="Пусто или 0 — только что. Например: 5 или 1,5", max_length=10, required=False,
-    )
+def split_place(text: str) -> tuple[str, str]:
+    """«Deadlands / Abandoned Ward» → гекс и регион (регион необязателен)."""
+    for sep in ("/", ",", "—", " - "):
+        if sep in text:
+            hex_, region = text.split(sep, 1)
+            return hex_.strip(), region.strip()
+    return text.strip(), ""
+
+
+class WarehouseForm(discord.ui.Modal, title="Новый склад"):
+    """Всё в одном окне: название, место, пароль, возраст, категория. Владелец — создатель
+    (сменить можно потом в ветке склада)."""
+
+    def __init__(self, member: Optional[discord.abc.User] = None) -> None:
+        super().__init__()
+        self.name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
+        self.place = discord.ui.TextInput(label="Гекс / регион", max_length=120,
+                                          placeholder="Например: Deadlands / Abandoned Ward (регион можно не писать)")
+        self.password = discord.ui.TextInput(label="Пароль склада", max_length=64)
+        self.created_ago = discord.ui.TextInput(
+            label="Создан в игре примерно … часов назад",
+            placeholder="Пусто или 0 — только что. Например: 5 или 1,5", max_length=10, required=False)
+        cats = allowed_categories(member) if member is not None else ["general"]
+        self.category = discord.ui.Select(options=[
+            discord.SelectOption(label=CATEGORIES[k], value=k, default=k == "general") for k in cats])
+        for item in (self.name, self.place, self.password, self.created_ago):
+            self.add_item(item)
+        self.add_item(discord.ui.Label(text="Категория", component=self.category))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         hours = parse_hours_ago(self.created_ago.value)
@@ -844,19 +861,27 @@ class WarehouseForm(discord.ui.Modal, title="Новый склад · шаг 1 �
                 "Не понял, сколько часов назад создан склад. Нажмите «Добавить склад» ещё раз и напишите число, "
                 "например 5 или 1,5.", ephemeral=True)
             return
+        region, coords = split_place(self.place.value)
         draft = {
             "password": self.password.value.strip(),
             "game_created_at": int(time.time() - hours * 3600),
             "name": self.name.value.strip(),
-            "region": self.region.value.strip(),
-            "coords": self.coords.value.strip(),
+            "region": region,
+            "coords": coords,
             "purpose": "",
             "comment": "",
             "owner_id": interaction.user.id,
-            "category": "general",
+            "category": (self.category.values or ["general"])[0],
         }
-        view = CreateView(draft, allowed_categories(interaction.user))
-        await interaction.response.send_message(view.summary(), view=view, ephemeral=True)
+        await save_new_warehouse(interaction, _Draft(draft), from_modal=True)
+
+
+class _Draft:
+    def __init__(self, draft: dict) -> None:
+        self.draft, self.done = draft, False
+
+    def stop(self) -> None:
+        pass
 
 
 class CreateView(discord.ui.View):
@@ -935,7 +960,7 @@ class PasswordModal(discord.ui.Modal):
         await change_password(self, interaction)
 
 
-async def save_new_warehouse(interaction: discord.Interaction, view: "CreateView") -> None:
+async def save_new_warehouse(interaction: discord.Interaction, view, from_modal: bool = False) -> None:
     if view.done:
         await interaction.response.send_message("Этот склад уже сохранён.", ephemeral=True)
         return
@@ -949,7 +974,10 @@ async def save_new_warehouse(interaction: discord.Interaction, view: "CreateView
 
     view.done = True
     view.stop()
-    await interaction.response.edit_message(content="⏳ Сохраняю склад…", view=None)
+    if from_modal:
+        await interaction.response.send_message("⏳ Сохраняю склад…", ephemeral=True)
+    else:
+        await interaction.response.edit_message(content="⏳ Сохраняю склад…", view=None)
 
     wid = db.create(draft, created_by=user.id)
     wh = db.get(wid)
@@ -1649,7 +1677,7 @@ class PanelView(discord.ui.View):
         if not has(interaction.user, "create"):
             await deny(interaction)
             return
-        await interaction.response.send_modal(WarehouseForm())
+        await interaction.response.send_modal(WarehouseForm(interaction.user))
 
     @discord.ui.button(label="Получить доступ", emoji="🔓", style=discord.ButtonStyle.primary, custom_id="whp:join")
     async def join_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -2021,7 +2049,7 @@ class Warehouses(commands.Cog):
         if not has(interaction.user, "create"):
             await deny(interaction)
             return
-        await interaction.response.send_modal(WarehouseForm())
+        await interaction.response.send_modal(WarehouseForm(interaction.user))
 
     @sklad.command(name="найти", description="Поиск складов")
     @app_commands.describe(
