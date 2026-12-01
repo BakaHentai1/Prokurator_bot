@@ -530,6 +530,25 @@ async def _drop_system_message(channel) -> None:
         pass
 
 
+async def add_command(thread, wh: dict) -> None:
+    """Добавить в ветку владельца, Принцепса и Консулов (без пинга) — ветка появится у них слева."""
+    if _meta_get(f"wh_joined:{wh['id']}") == str(thread.id):
+        return
+    roles = {config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID} - {0, None}
+    guild = thread.guild
+    people = {wh["owner_id"]}
+    if guild is not None:
+        people |= {m.id for m in guild.members if any(r.id in roles for r in m.roles)}
+        if guild.owner_id:
+            people.add(guild.owner_id)
+    for uid in people:
+        try:
+            await thread.add_user(discord.Object(id=uid))
+        except discord.HTTPException:
+            pass
+    _meta_set(f"wh_joined:{wh['id']}", str(thread.id))
+
+
 async def delete_thread(client: discord.Client, wid: int) -> None:
     thread = await _get_thread(client, thread_id(wid))
     if thread is not None:
@@ -580,6 +599,7 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
                 await thread.edit(archived=False, locked=False)
             if thread.name != thread_name(wh):
                 await thread.edit(name=thread_name(wh))
+            await add_command(thread, wh)
             card = _meta_get(f"wh_card:{wid}")
             if card:
                 try:
@@ -603,12 +623,12 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
         _meta_set(f"wh_thread:{wid}", str(thread.id))
         if not private:
             await _drop_system_message(target)
+        await add_command(thread, wh)
         intro = f"<@{wh['owner_id']}>"
         if private:
-            roles = [r for r in (config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID) if r]
-            intro += " " + " ".join(f"<@&{r}>" for r in roles) + "\n🔒 Личный склад — ветку видят владелец и командование."
+            intro += "\n🔒 Личный склад — ветку видят владелец и командование."
         msg = await thread.send(content=intro, embed=embed, view=view,
-                                allowed_mentions=discord.AllowedMentions(users=True, roles=private))
+                                allowed_mentions=discord.AllowedMentions(users=True))
         _meta_set(f"wh_card:{wid}", str(msg.id))
         shot = screen_path(wid)
         if shot:
@@ -1807,8 +1827,8 @@ class Warehouses(commands.Cog):
                             pass
                         await asyncio.sleep(0.7)
                     db.update(wh["id"], touch=False, message_id=None)
-        if _meta_get("cards_v") != "2":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "2")
+        if _meta_get("cards_v") != "3":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "3")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
