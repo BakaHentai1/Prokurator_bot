@@ -402,10 +402,7 @@ def card_embed(wh: dict) -> discord.Embed:
 
 # Действия в меню «⋯ Ещё»
 MENU_OPEN = [
-    ("edit", "Изменить данные (название, место)", "✏️"),
-    ("owner", "Сменить владельца", "👤"),
-    ("setpw", "Сменить пароль", "🔄"),
-    ("status", "Сменить категорию", "🏷️"),
+    ("edit", "Изменить (название, место, пароль, владелец, категория)", "✏️"),
     ("log", "Журнал", "📜"),
 ]
 MENU_CLOSED = [
@@ -1014,36 +1011,69 @@ async def change_password(self, interaction: discord.Interaction) -> None:
 # ---------- изменение склада ----------
 
 class EditModal(discord.ui.Modal, title="Изменить склад"):
-    name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
-    region = discord.ui.TextInput(label="Гекс", placeholder="Например: Deadlands", max_length=60)
-    coords = discord.ui.TextInput(label="Регион", placeholder="Например: Abandoned Ward", max_length=60, required=False)
+    """Всё в одном окне: название, место, пароль, владелец, категория."""
 
-    def __init__(self, wh: dict) -> None:
+    def __init__(self, wh: dict, member: Optional[discord.abc.User] = None) -> None:
         super().__init__()
         self.wid = wh["id"]
-        self.name.default = wh["name"]
-        self.region.default = wh["region"]
-        self.coords.default = wh["coords"] or ""
+        place = wh["region"] + (f" / {wh['coords']}" if wh["coords"] else "")
+        self.name = discord.ui.TextInput(label="Название или номер склада", max_length=80, default=wh["name"])
+        self.place = discord.ui.TextInput(label="Гекс / регион", max_length=120, default=place,
+                                          placeholder="Например: Deadlands / Abandoned Ward")
+        self.add_item(self.name)
+        self.add_item(self.place)
+        self.password = None
+        if member is None or can(member, wh, "set_password"):
+            self.password = discord.ui.TextInput(label="Пароль склада", max_length=64, default=wh["password"] or "")
+            self.add_item(self.password)
+        self.owner = discord.ui.UserSelect(default_values=[discord.Object(id=wh["owner_id"])], required=True)
+        self.add_item(discord.ui.Label(text="Владелец", component=self.owner))
+        cats = allowed_categories(member, wh) if member is not None else [wh["category"]]
+        if wh["category"] not in cats:
+            cats = [wh["category"]] + cats
+        self.category = discord.ui.Select(options=[
+            discord.SelectOption(label=CATEGORIES[k], value=k, default=k == wh["category"]) for k in cats])
+        self.add_item(discord.ui.Label(text="Категория", component=self.category))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         wh = db.get(self.wid)
-        if wh is None or not can(interaction.user, wh, "edit"):
+        user = interaction.user
+        if wh is None or not can(user, wh, "edit"):
             await deny(interaction)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        new = {
-            "name": self.name.value.strip(),
-            "region": self.region.value.strip(),
-            "coords": self.coords.value.strip(),
-        }
+        region, coords = split_place(self.place.value)
+        new = {"name": self.name.value.strip(), "region": region, "coords": coords}
+        notes = []
         diff = changes(wh, new, {"name": "Название", "region": "Гекс", "coords": "Регион"})
-        if not diff:
+        if diff:
+            db.update(wh["id"], **new)
+            await audit(interaction.client, user, wh, "edit", diff)
+            notes.append("данные")
+        if self.password is not None and self.password.value.strip() and self.password.value.strip() != wh["password"]:
+            if can(user, wh, "set_password"):
+                db.update(wh["id"], password=self.password.value.strip())
+                await audit(interaction.client, user, wh, "password_change")
+                notes.append("пароль")
+        category = (self.category.values or [wh["category"]])[0]
+        if category != wh["category"] and category in allowed_categories(user, wh):
+            db.update(wh["id"], category=category)
+            await audit(interaction.client, user, wh, "category",
+                        f"{CATEGORIES[wh['category']]} → {CATEGORIES[category]}")
+            notes.append("категория")
+        new_owner = self.owner.values[0] if self.owner.values else None
+        owner_changed = new_owner is not None and new_owner.id != wh["owner_id"]
+        if owner_changed:
+            db.update(wh["id"], owner_id=new_owner.id)
+            await audit(interaction.client, user, wh, "owner", f"<@{wh['owner_id']}> → {new_owner.mention}")
+            notes.append("владелец")
+        if not notes:
             await interaction.followup.send("Ничего не изменилось.", ephemeral=True)
             return
-        db.update(wh["id"], **new)
-        await audit(interaction.client, interaction.user, wh, "edit", diff)
         error = await publish_card(interaction.client, wh["id"])
-        await interaction.followup.send(error or "✅ Данные склада обновлены.", ephemeral=True)
+        if owner_changed:
+            await hand_over_thread(interaction.client, db.get(wh["id"]), wh["owner_id"], new_owner)
+        await interaction.followup.send(error or f"✅ Изменено: {', '.join(notes)}.", ephemeral=True)
 
 
 class MoveModal(discord.ui.Modal, title="Местоположение склада"):
@@ -1220,7 +1250,7 @@ async def on_card_button(interaction: discord.Interaction, action: str, wid: int
         if not can(member, wh, "edit"):
             await deny(interaction)
             return
-        await interaction.response.send_modal(EditModal(wh))
+        await interaction.response.send_modal(EditModal(wh, member))
 
     elif action == "move":
         if not can(member, wh, "edit"):
@@ -2001,8 +2031,8 @@ class Warehouses(commands.Cog):
         # недоделанные после перезапуска добавления людей в ветки — повторить
         db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
         db.conn.commit()
-        if _meta_get("cards_v") != "9":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "9")
+        if _meta_get("cards_v") != "10":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "10")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
