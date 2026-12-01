@@ -461,7 +461,7 @@ def card_view(wh: dict) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     if wh["status"] != "closed":
         view.add_item(CardButton("pw", wh["id"], "Пароль", "🔑", discord.ButtonStyle.success, 0))
-        view.add_item(CardButton("refresh", wh["id"], "Обновил", "♻️", discord.ButtonStyle.primary, 0))
+        view.add_item(CardButton("refresh", wh["id"], "Обновить", "♻️", discord.ButtonStyle.primary, 0))
     view.add_item(CardMenu(wh["id"], closed=wh["status"] == "closed"))
     return view
 
@@ -1464,10 +1464,10 @@ def sort_key(w: dict) -> tuple:
 
 
 PANEL_ACTIONS = [
-    ("pw", "Пароль от склада", "🔑"),
     ("reset", "Сброс складов (Принцепс)", "⚠️"),
 ]
-ACTION_LABELS = dict([(v, l) for v, l, e in PANEL_ACTIONS] + [("refresh", "Обновить склад"),
+ACTION_LABELS = dict([(v, l) for v, l, e in PANEL_ACTIONS] + [("pw", "Пароль от склада"),
+                                                              ("refresh", "Обновить склад"),
                                                               ("delete", "Удалить склад")])
 
 
@@ -1612,10 +1612,10 @@ class PanelView(discord.ui.View):
 
 
 def panel_view() -> discord.ui.View:
-    """Панель для публикации: без «старых» кнопок."""
+    """Панель для публикации: «Добавить склад» и меню (кнопки складов — в их ветках)."""
     view = PanelView()
     for item in list(view.children):
-        if getattr(item, "custom_id", "") in ("whp:list", "whp:mine", "whp:reset"):
+        if getattr(item, "custom_id", "") in ("whp:list", "whp:mine", "whp:reset", "whp:refresh", "whp:delete"):
             view.remove_item(item)
     return view
 
@@ -1743,7 +1743,7 @@ def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ СЕКРЕТАРИУМ",
         description="Учёт складов Легиона: у каждого склада — своя ветка (список веток — значок 🧵 вверху канала).\n"
-                    "Обновили склад в игре — жмите ♻️ «Обновить». Пароль — «⋯ Ещё» → 🔑, приходит только в личку.\n"
+                    "В ветке склада: 🔑 пароль (приходит в личку), ♻️ обновить, ⋯ ещё — изменить или удалить.\n"
                     "Личные склады видят только их владельцы и высшее командование.",
         color=discord.Color.dark_red(),
     )
