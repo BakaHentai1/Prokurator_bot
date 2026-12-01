@@ -523,9 +523,10 @@ def thread_id(wid: int) -> Optional[int]:
 
 
 def thread_name(wh: dict) -> str:
-    kind = {"general": "Общий", "officer": "Офицерский", "personal": "Личный"}.get(wh["category"], "")
+    """«значок категории · место · название», например «🎖️ Deadlands / Pit — Склад 1»."""
     icon = CATEGORIES.get(wh["category"], "📦").split()[0]
-    return f"{icon} {kind} · №{wh['id']} {wh['name']} — {wh['region']}"[:100]
+    place = wh["region"] + (f" / {wh['coords']}" if wh.get("coords") else "")
+    return f"{icon} {place} — {wh['name']}"[:100]
 
 
 async def _get_thread(client: discord.Client, tid: Optional[int]):
@@ -2060,8 +2061,8 @@ class Warehouses(commands.Cog):
             for action in ("search", "create", "password", "edit", "audit"):
                 db.grant(action, config.FABRUM_ROLE_ID)
             _meta_set("perm_fabrum_v2", "1")
-        if _meta_get("cards_v") != "12":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "12")
+        if _meta_get("cards_v") != "13":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "13")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
