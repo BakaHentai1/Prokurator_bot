@@ -1,7 +1,7 @@
 """Секретариум: учёт складов Легиона.
 
 Как это работает:
-1. /склад добавить — форма (название, гекс, регион, назначение, комментарий),
+1. /склад добавить — форма (название, гекс, регион),
    затем выбор владельца и категории, затем пароль.
 2. Под панелью «Секретариума» бот ведёт одно сообщение — список складов (офицерские — в своём канале,
    если он задан; личные не показываются — их видят только владелец и высшее командование).
@@ -402,7 +402,7 @@ def card_embed(wh: dict) -> discord.Embed:
 
 # Действия в меню «⋯ Ещё»
 MENU_OPEN = [
-    ("edit", "Изменить данные (название, место…)", "✏️"),
+    ("edit", "Изменить данные (название, место)", "✏️"),
     ("owner", "Сменить владельца", "👤"),
     ("setpw", "Сменить пароль", "🔄"),
     ("status", "Статус / категория", "📊"),
@@ -831,20 +831,14 @@ class WarehouseForm(discord.ui.Modal, title="Новый склад · шаг 1 �
     coords = discord.ui.TextInput(
         label="Регион", placeholder="Например: Abandoned Ward", max_length=60, required=False
     )
-    purpose = discord.ui.TextInput(
-        label="Назначение", placeholder="Боеприпасы, техника, логистика, резерв…", max_length=100
-    )
-    comment = discord.ui.TextInput(
-        label="Комментарий", style=discord.TextStyle.paragraph, max_length=500, required=False
-    )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         draft = {
             "name": self.name.value.strip(),
             "region": self.region.value.strip(),
             "coords": self.coords.value.strip(),
-            "purpose": self.purpose.value.strip(),
-            "comment": self.comment.value.strip(),
+            "purpose": "",
+            "comment": "",
             "owner_id": interaction.user.id,
             "category": "general",
         }
@@ -985,10 +979,6 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
     name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
     region = discord.ui.TextInput(label="Гекс", placeholder="Например: Deadlands", max_length=60)
     coords = discord.ui.TextInput(label="Регион", placeholder="Например: Abandoned Ward", max_length=60, required=False)
-    purpose = discord.ui.TextInput(label="Назначение", max_length=100)
-    comment = discord.ui.TextInput(
-        label="Комментарий", style=discord.TextStyle.paragraph, max_length=500, required=False
-    )
 
     def __init__(self, wh: dict) -> None:
         super().__init__()
@@ -996,8 +986,6 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
         self.name.default = wh["name"]
         self.region.default = wh["region"]
         self.coords.default = wh["coords"] or ""
-        self.purpose.default = wh["purpose"]
-        self.comment.default = wh["comment"]
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         wh = db.get(self.wid)
@@ -1009,11 +997,8 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
             "name": self.name.value.strip(),
             "region": self.region.value.strip(),
             "coords": self.coords.value.strip(),
-            "purpose": self.purpose.value.strip(),
-            "comment": self.comment.value.strip(),
         }
-        diff = changes(wh, new, {"name": "Название", "region": "Гекс", "coords": "Регион",
-                                 "purpose": "Назначение", "comment": "Комментарий"})
+        diff = changes(wh, new, {"name": "Название", "region": "Гекс", "coords": "Регион"})
         if not diff:
             await interaction.followup.send("Ничего не изменилось.", ephemeral=True)
             return
