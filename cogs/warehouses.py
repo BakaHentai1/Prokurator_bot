@@ -85,7 +85,7 @@ def default_permissions() -> dict[str, list[int]]:
         (config.CONSUL_ROLE_ID, all_but_perms),
         (config.LEGATE_ROLE_ID, ["search", "create", "password", "officer", "edit", "set_password", "audit"]),
         (config.CENTURION_ROLE_ID, ["search", "create", "password", "officer"]),
-        (config.FABRUM_ROLE_ID, ["search", "password", "edit", "audit"]),  # общие склады: обновлять, менять
+        (config.FABRUM_ROLE_ID, ["search", "create", "password", "edit", "audit"]),  # общие склады
     ]
     result: dict[str, list[int]] = {a: [] for a in ACTIONS}
     for role_id, actions in ranks:
@@ -2056,10 +2056,10 @@ class Warehouses(commands.Cog):
         db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
         db.conn.commit()
         # Один раз: Фабрумы работают с общими складами (обновлять, изменять, журнал)
-        if config.FABRUM_ROLE_ID and not _meta_get("perm_fabrum_v1"):
-            for action in ("search", "password", "edit", "audit"):
+        if config.FABRUM_ROLE_ID and not _meta_get("perm_fabrum_v2"):
+            for action in ("search", "create", "password", "edit", "audit"):
                 db.grant(action, config.FABRUM_ROLE_ID)
-            _meta_set("perm_fabrum_v1", "1")
+            _meta_set("perm_fabrum_v2", "1")
         if _meta_get("cards_v") != "12":  # ветки и новые кнопки карточек (один раз после обновления)
             _meta_set("cards_v", "12")
             _meta_set("threads_v1", "1")
