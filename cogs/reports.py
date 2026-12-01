@@ -203,7 +203,7 @@ def weekly_embed(guild: discord.Guild, days: int = 7) -> discord.Embed:
         from cogs import prefecture
         if prefecture.db is not None:
             c = prefecture.db.conn
-            made = _q(c, "SELECT COUNT(*) FROM orders WHERE created_at >= ? AND message_id IS NOT NULL", (since,))[0][0]
+            made = _q(c, "SELECT COUNT(*) FROM orders WHERE created_at >= ? AND status != 'cancelled'", (since,))[0][0]
             delivered = _q(c, "SELECT t.user_id, COUNT(*) FROM orders o JOIN order_takers t ON t.order_id = o.id "
                               "WHERE o.status = 'delivered' AND o.updated_at >= ? GROUP BY t.user_id "
                               "ORDER BY COUNT(*) DESC", (since,))

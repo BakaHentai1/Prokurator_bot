@@ -515,12 +515,13 @@ class GatSetupView(discord.ui.View):
         self.done = True
         self.stop()
         await interaction.response.edit_message(content="⏳ Публикую…", view=None)
-        gid = db.gat_create({"channel_id": interaction.channel.id, "what": self.draft["what"],
+        target = interaction.channel.parent if isinstance(interaction.channel, discord.Thread) else interaction.channel
+        gid = db.gat_create({"channel_id": target.id, "what": self.draft["what"],
                              "place": self.draft["place"], "starts_at": when_ts(self),
                              "comment": self.draft["comment"], "author_id": interaction.user.id})
         g = db.gat(gid)
         try:
-            message = await interaction.channel.send(embed=gat_embed(g), view=gat_view(g),
+            message = await target.send(embed=gat_embed(g), view=gat_view(g),
                                                      allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException as e:
             db.gat_set(gid, status="cancelled")

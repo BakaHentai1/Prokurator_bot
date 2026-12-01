@@ -2046,19 +2046,6 @@ class Warehouses(commands.Cog):
         """В ветке склада: скриншоты могут кидать Фабрумы и выше, текст — только Консулы, Принцепс и админы."""
         if message.author.bot or message.guild is None:
             return
-        # Сам канал Секретариума: писать могут только высшие звания, остальные — через панель и в ветках
-        if message.channel.id == config.SECRETARIUM_CHANNEL_ID:
-            if not is_high(message.author) and message.type in (discord.MessageType.default,
-                                                               discord.MessageType.reply):
-                try:
-                    await message.delete()
-                    from cogs.janitor import later
-                    later(await message.channel.send(
-                        f"{message.author.mention} в Секретариуме пишут только в ветках складов — "
-                        "сам канал только для панели.", allowed_mentions=discord.AllowedMentions(users=True)), 30)
-                except discord.HTTPException:
-                    pass
-            return
         if not isinstance(message.channel, discord.Thread):
             return
         if not self.bot.intents.message_content:

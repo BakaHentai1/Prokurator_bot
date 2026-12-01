@@ -16,7 +16,7 @@ import logging
 import random
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -159,6 +159,78 @@ def title_for(wins: int) -> Optional[str]:
 def colosseum_channel(client: discord.Client) -> Optional[discord.TextChannel]:
     cid = db.meta("channel_id")
     return client.get_channel(int(cid)) if cid else None
+
+
+def arena_parent(ch):
+    """Ветки создаются только в канале, не в ветке."""
+    return ch.parent if isinstance(ch, discord.Thread) else ch
+
+
+HALL_NAME = "🏆 Зал славы"
+
+
+async def hall_of_fame(client: discord.Client) -> Optional[discord.abc.Messageable]:
+    """Постоянная ветка «Зал славы» в Колизее — сюда всплывают карточки всех боёв."""
+    tid = db.meta("hall_thread")
+    thread = None
+    if tid:
+        thread = client.get_channel(int(tid))
+        if thread is None:
+            try:
+                thread = await client.fetch_channel(int(tid))
+            except discord.HTTPException:
+                thread = None
+    if thread is not None:
+        if getattr(thread, "archived", False):
+            try:
+                await thread.edit(archived=False)
+            except discord.HTTPException:
+                pass
+        return thread
+    channel = colosseum_channel(client)
+    if channel is None:
+        return None
+    try:
+        thread = await channel.create_thread(name=HALL_NAME, auto_archive_duration=10080,
+                                             type=discord.ChannelType.public_thread, reason="Зал славы")
+        await thread.send("🏆 **Зал славы Колизея** — здесь остаётся память о каждом бое и каждом чемпионе.")
+    except discord.HTTPException as e:
+        log.warning("Зал славы не создан: %s", e)
+        return channel
+    try:
+        async for m in channel.history(limit=5):
+            if m.type == discord.MessageType.thread_created and m.author.id == client.user.id:
+                await m.delete()
+    except discord.HTTPException:
+        pass
+    db.set_meta("hall_thread", str(thread.id))
+    return thread
+
+
+async def post_fame(client: discord.Client, embed: discord.Embed) -> None:
+    where = await hall_of_fame(client)
+    if where is None:
+        return
+    try:
+        await where.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as e:
+        log.warning("Карточка в Зал славы: %s", e)
+
+
+def fight_embed(a: discord.Member, b: discord.Member, winner: Optional[int], text: str,
+                tournament_id: Optional[int]) -> discord.Embed:
+    title = f"⚔️ {a.display_name} vs {b.display_name}"
+    if tournament_id:
+        t = db.q("SELECT name, round FROM tournaments WHERE id = ?", (tournament_id,))
+        if t:
+            title += f" · 🦁 {t[0]['name']}, круг {roman(t[0]['round'] or 1)}"
+    e = discord.Embed(title=title[:256], description=text[:4000],
+                      color=discord.Color.gold() if winner else discord.Color.light_grey(),
+                      timestamp=datetime.now(timezone.utc))
+    w = a if winner == a.id else b if winner == b.id else None
+    if w is not None:
+        e.set_thumbnail(url=w.display_avatar.url)
+    return e
 
 
 def is_legion(member: discord.abc.User) -> bool:
@@ -343,7 +415,7 @@ async def cleanup_tournament(client: discord.Client, tid: int, keep: int, delay:
     if channel is None or not t["message_id"]:
         return
     try:  # системные «бот начал ветку» за время турнира
-        async for m in channel.history(after=discord.Object(id=t["message_id"]), limit=300):
+        async for m in arena_parent(channel).history(after=discord.Object(id=t["message_id"]), limit=300):
             if m.type == discord.MessageType.thread_created and m.author.id == client.user.id:
                 await m.delete()
                 await asyncio.sleep(0.5)
@@ -357,8 +429,8 @@ async def cleanup_tournament(client: discord.Client, tid: int, keep: int, delay:
 
 async def make_thread(channel: discord.TextChannel, a: discord.Member, b: discord.Member,
                       name: str) -> discord.Thread:
-    thread = await channel.create_thread(name=name[:90], type=discord.ChannelType.private_thread, invitable=False,
-                                         auto_archive_duration=60)
+    thread = await arena_parent(channel).create_thread(name=name[:90], type=discord.ChannelType.private_thread,
+                                                       invitable=False, auto_archive_duration=60)
     await thread.add_user(a)
     await thread.add_user(b)
     return thread
@@ -385,10 +457,15 @@ async def run_duel(client: discord.Client, a: discord.Member, b: discord.Member,
         winner = await duel.run()
         text = duel.summary(winner)
         await thread.send(text + "\n\n*Ветка закроется через 20 секунд.*")
-        channel = colosseum_channel(client) or thread.parent
-        if channel:
-            msg = await channel.send(text, allowed_mentions=discord.AllowedMentions(users=True))
-            track(tournament_id, msg)
+        if tournament_id is not None:  # итог — в ветку турнира (уберётся после финала)
+            t = db.q("SELECT channel_id FROM tournaments WHERE id = ?", (tournament_id,))
+            tch = client.get_channel(t[0]["channel_id"]) if t else None
+            if tch is not None:
+                try:
+                    track(tournament_id, await tch.send(text, allowed_mentions=discord.AllowedMentions.none()))
+                except discord.HTTPException:
+                    pass
+        await post_fame(client, fight_embed(a, b, winner, text, tournament_id))  # карточка — в Зал славы
         asyncio.create_task(close_thread(thread))
         return winner
     finally:
@@ -557,6 +634,9 @@ class TButton(discord.ui.DynamicItem[discord.ui.Button], template=r"tour:(?P<tid
                 await say(interaction, "⛔ Отменить может организатор.")
                 return
             db.x("UPDATE tournaments SET status = 'cancelled' WHERE id = ?", (t["id"],))
+            if isinstance(interaction.channel, discord.Thread):
+                from cogs.janitor import later_channel
+                later_channel(interaction.channel.id, 3600)
         elif self.act == "start":
             if interaction.user.id != t["author_id"] and not can_create(interaction.user):
                 await say(interaction, "⛔ Начать турнир может организатор.")
@@ -685,15 +765,28 @@ class TournamentSetupView(discord.ui.View):
             return
         self.done = True
         self.stop()
-        channel = colosseum_channel(interaction.client) or interaction.channel
+        channel = arena_parent(colosseum_channel(interaction.client) or interaction.channel)
+        await interaction.response.edit_message(content="⏳ Открываю ветку турнира…", view=None)
+        try:  # у каждого турнира — своя ветка, в канале ничего не висит
+            where = await channel.create_thread(name=f"🦁 {self.name}"[:90], auto_archive_duration=1440,
+                                                type=discord.ChannelType.public_thread, reason="Турнир")
+            try:
+                async for m in channel.history(limit=5):
+                    if m.type == discord.MessageType.thread_created and m.author.id == interaction.client.user.id:
+                        await m.delete()
+            except discord.HTTPException:
+                pass
+        except discord.HTTPException:
+            where = channel
         tid = db.x("INSERT INTO tournaments (name, channel_id, starts_at, author_id) VALUES (?, ?, ?, ?)",
-                   (self.name, channel.id, starts, interaction.user.id))
+                   (self.name, where.id, starts, interaction.user.id))
         t = db.q("SELECT * FROM tournaments WHERE id = ?", (tid,))[0]
         ping = f"<@&{config.MEMBER_ROLE_ID}>" if config.MEMBER_ROLE_ID else None
-        msg = await channel.send(content=ping, embed=t_embed(t), view=t_view(t),
-                                 allowed_mentions=discord.AllowedMentions(roles=True))
+        msg = await where.send(content=ping, embed=t_embed(t), view=t_view(t),
+                               allowed_mentions=discord.AllowedMentions(roles=True))
         db.x("UPDATE tournaments SET message_id = ? WHERE id = ?", (msg.id, tid))
-        await interaction.response.edit_message(content=f"🦁 Турнир объявлен: {msg.jump_url}", view=None)
+        await interaction.edit_original_response(content=f"🦁 Турнир объявлен: {msg.jump_url}")
+        return
 
 
 async def refresh_t(client: discord.Client, tid: int) -> None:
@@ -712,6 +805,11 @@ async def start_round(client: discord.Client, tid: int, players: list[int]) -> N
     db.x("UPDATE tournaments SET round = ?, status = 'running' WHERE id = ?", (rnd, tid))
     random.shuffle(players)
     channel = client.get_channel(t["channel_id"])
+    if isinstance(channel, discord.Thread) and channel.archived:
+        try:
+            await channel.edit(archived=False)
+        except discord.HTTPException:
+            pass
     guild = channel.guild
     pairs = []
     while len(players) >= 2:
@@ -830,6 +928,13 @@ async def finish_tournament(client: discord.Client, tid: int, winner_id: int) ->
             "📜 **Летопись арены**\n" + "\n\n".join(rounds) +
             "\n\n*Ave, victor! Толпа бросает розы на песок.* 🌹")
     final = await channel.send(text[:2000], allowed_mentions=discord.AllowedMentions(users=[discord.Object(winner_id)]))
+    champ = discord.Embed(title=f"👑 {t['name']} — чемпион", color=discord.Color.gold(),
+                          description=(f"<@{winner_id}> — **{CHAMPION_ROLE}**! 🌿\n\n📜 **Летопись арены**\n"
+                                       + "\n\n".join(rounds))[:4000], timestamp=datetime.now(timezone.utc))
+    member = guild.get_member(winner_id)
+    if member is not None:
+        champ.set_thumbnail(url=member.display_avatar.url)
+    await post_fame(client, champ)
     asyncio.create_task(cleanup_tournament(client, tid, final.id))
 
 
@@ -1037,8 +1142,12 @@ class Colosseum(commands.Cog):
                 db.x("UPDATE tournaments SET status = 'cancelled' WHERE id = ?", (t["id"],))
                 await refresh_t(self.bot, t["id"])
                 if channel:
-                    from cogs.janitor import later
-                    later(await channel.send(f"🚫 Турнир «{t['name']}» не состоялся — мало бойцов."), 3 * 3600)
+                    from cogs.janitor import later, later_channel
+                    msg = await channel.send(f"🚫 Турнир «{t['name']}» не состоялся — мало бойцов.")
+                    if isinstance(channel, discord.Thread):
+                        later_channel(channel.id, 3 * 3600)
+                    else:
+                        later(msg, 3 * 3600)
                 continue
             try:
                 await start_round(self.bot, t["id"], players)
@@ -1060,6 +1169,22 @@ class Colosseum(commands.Cog):
     @ticker.before_loop
     async def before_ticker(self) -> None:
         await self.bot.wait_until_ready()
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        if getattr(self, "_started", False):
+            return
+        self._started = True
+        if colosseum_channel(self.bot):
+            await hall_of_fame(self.bot)
+
+    @commands.Cog.listener()
+    async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
+        if db.meta("hall_thread") == str(after.id) and after.archived and not after.locked:
+            try:
+                await after.edit(archived=False)
+            except discord.HTTPException:
+                pass
 
     @app_commands.command(name="колизей", description="Опубликовать и закрепить панель Колизея в этом канале")
     @app_commands.default_permissions(administrator=True)

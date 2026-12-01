@@ -1,13 +1,12 @@
 """Регистратум: анкета новичка и рассмотрение заявок офицерами.
 
 Как это работает:
-0. Когда человек заходит на сервер, бот выдаёт ему роль «Плебей», пишет в личку
-   со ссылкой на «Регистратум», приветствует
-   его в «Регистратуме» и прикладывает кнопки «Вступить в Легион», «Я союзник» и «Я варден».
-   Приветствие удаляется, когда человек подал заявку или ушёл с сервера.
-1. Администратор пишет /регистратум — бот публикует и закрепляет панель с кнопками.
+0. «Регистратум» — постоянная ветка в «Форуме» с закреплённым меню (бот создаёт её сам).
+   Новичку дают роль «Плебей», пишут в личку и зовут по имени в ветку Регистратума.
+   Зов удаляется, когда человек подал заявку или ушёл с сервера.
+1. /регистратум — пересоздать ветку с меню.
 2. Новичок жмёт кнопку и заполняет анкету.
-3. Анкета уходит в закрытый канал анкет с кнопками «Принять» / «Отклонить».
+3. Анкета уходит в ветку «Принципия» в Сенате с кнопками «Принять» / «Отклонить».
 4. Решение принимает человек с ролью рецензента. При принятии бот выдаёт роль
    легионера и пишет новичку в личку; при отказе — сообщает причину.
 """
@@ -62,6 +61,121 @@ def load_greetings() -> dict:
 def save_greetings(data: dict) -> None:
     GREETINGS_FILE.parent.mkdir(exist_ok=True)
     GREETINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# ---------- где живут Регистратум и Принципия ----------
+THREADS_FILE: Path = config.DATA_DIR / "reg_threads.json"  # {"registratum": id, "principia": id}
+REGISTRATUM_NAME = "🏛️ Регистратум"
+PRINCIPIA_NAME = "📜 Принципия"
+
+
+def _threads() -> dict:
+    try:
+        return json.loads(THREADS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_threads(data: dict) -> None:
+    THREADS_FILE.parent.mkdir(exist_ok=True)
+    THREADS_FILE.write_text(json.dumps(data), encoding="utf-8")
+
+
+async def _get_thread(client: discord.Client, key: str):
+    tid = _threads().get(key)
+    if not tid:
+        return None
+    thread = client.get_channel(tid)
+    if thread is None:
+        try:
+            thread = await client.fetch_channel(tid)
+        except discord.HTTPException:
+            return None
+    if isinstance(thread, discord.Thread) and thread.archived:
+        try:
+            await thread.edit(archived=False)
+        except discord.HTTPException:
+            pass
+    return thread
+
+
+def registratum_embed() -> discord.Embed:
+    return discord.Embed(
+        title="🏛️ РЕГИСТРАТУМ ЛЕГИОНА",
+        description=(
+            "AVE! Приветствуем тебя!\n\n"
+            "⚔️ Кто ты, воин?\n\n"
+            "📜 Желаешь вступить в ряды Легиона? Нажми «Вступить в Легион» и заполни анкету.\n\n"
+            "🤝 Прибыл из союзного полка? Нажми «Я союзник».\n\n"
+            "🛡️ Сражаешься на стороне варденов? Нажми «Я варден».\n\n"
+            "Офицерский состав рассмотрит твою анкету и ответит в личных сообщениях.\n\n"
+            "*Senatus Populusque Legionis*"
+        ),
+        color=discord.Color.dark_red(),
+    )
+
+
+async def registratum(client: discord.Client, create: bool = True):
+    """Постоянная ветка «Регистратум» в Форуме с закреплённым меню. Нет Форума — старый канал."""
+    thread = await _get_thread(client, "registratum")
+    if thread is not None or not create:
+        return thread or client.get_channel(config.REGISTRATUM_CHANNEL_ID)
+    from cogs.forum import forum_channel
+    forum = forum_channel(client)
+    if forum is None:
+        return client.get_channel(config.REGISTRATUM_CHANNEL_ID)
+    try:
+        thread = await forum.create_thread(name=REGISTRATUM_NAME, auto_archive_duration=10080,
+                                           type=discord.ChannelType.public_thread, reason="Регистратум")
+        panel = await thread.send(embed=registratum_embed(), view=RegistrationView())
+    except discord.HTTPException as e:
+        log.error("Ветка Регистратума не создана: %s", e)
+        return client.get_channel(config.REGISTRATUM_CHANNEL_ID)
+    try:
+        await panel.pin(reason="Меню Регистратума")
+    except discord.HTTPException:
+        pass
+    for where in (forum, thread):  # служебные «начал ветку» / «закрепил»
+        try:
+            async for m in where.history(limit=5):
+                if m.author.id == client.user.id and m.type in (discord.MessageType.thread_created,
+                                                                discord.MessageType.pins_add):
+                    await m.delete()
+        except discord.HTTPException:
+            pass
+    data = _threads()
+    data["registratum"] = thread.id
+    _save_threads(data)
+    return thread
+
+
+async def principia(client: discord.Client):
+    """Ветка «Принципия» в Сенате — туда падают карточки заявок. Нет Сената — старый канал анкет."""
+    thread = await _get_thread(client, "principia")
+    if thread is not None:
+        return thread
+    senate = client.get_channel(config.SENATE_CHANNEL_ID) if config.SENATE_CHANNEL_ID else None
+    if senate is None or not hasattr(senate, "create_thread"):
+        return client.get_channel(config.FORMS_CHANNEL_ID) or (
+            await client.fetch_channel(config.FORMS_CHANNEL_ID) if config.FORMS_CHANNEL_ID else None)
+    try:
+        thread = await senate.create_thread(name=PRINCIPIA_NAME, auto_archive_duration=10080,
+                                            type=discord.ChannelType.public_thread, reason="Принципия")
+        await thread.send("📜 **Принципия** — сюда приходят анкеты новичков, союзников и варденов. "
+                          "Решение — кнопками под карточкой.")
+    except discord.HTTPException as e:
+        log.error("Ветка Принципии не создана: %s", e)
+        return client.get_channel(config.FORMS_CHANNEL_ID)
+    try:
+        async for m in senate.history(limit=5):
+            if m.author.id == client.user.id and m.type == discord.MessageType.thread_created:
+                await m.delete()
+    except discord.HTTPException:
+        pass
+    data = _threads()
+    data["principia"] = thread.id
+    _save_threads(data)
+    return thread
 
 
 def remember_greeting(user_id: int, message: discord.Message) -> None:
@@ -140,16 +254,16 @@ async def submit_application(
     """Публикует анкету в канале анкет с кнопками «Принять» / «Отклонить»."""
     await interaction.response.defer(ephemeral=True, thinking=True)
     user = interaction.user
-    channel = interaction.client.get_channel(config.FORMS_CHANNEL_ID)
+    try:
+        channel = await principia(interaction.client)
+    except discord.HTTPException:
+        channel = None
     if channel is None:
-        try:
-            channel = await interaction.client.fetch_channel(config.FORMS_CHANNEL_ID)
-        except discord.HTTPException:
-            log.error("Канал анкет %s не найден", config.FORMS_CHANNEL_ID)
-            await interaction.followup.send(
-                "Не удалось отправить анкету: канал анкет не найден. Сообщите офицерам.", ephemeral=True
-            )
-            return
+        log.error("Не найдено, куда слать анкеты (Сенат / канал анкет)")
+        await interaction.followup.send(
+            "Не удалось отправить анкету: Принципия не найдена. Сообщите офицерам.", ephemeral=True
+        )
+        return
 
     embed = discord.Embed(
         title=title,
@@ -532,47 +646,31 @@ class Registration(commands.Cog):
                 except discord.HTTPException as e:
                     log.error("Не удалось выдать «Плебея» %s: %s", member, e)
 
+        channel = await registratum(self.bot)
+        if channel is None:
+            log.error("Регистратум не найден")
+            return
         # Личное сообщение со ссылкой на Регистратум
-        link = f"https://discord.com/channels/{member.guild.id}/{config.REGISTRATUM_CHANNEL_ID}"
         dm_view = discord.ui.View()
-        dm_view.add_item(discord.ui.Button(label="Перейти в Регистратум", emoji="🏛️", url=link))
+        dm_view.add_item(discord.ui.Button(label="Перейти в Регистратум", emoji="🏛️", url=channel.jump_url))
         if not await notify_with_view(
             member,
             "**AVE!** До прохождения регистрации тебе присвоен статус **Плебей**.\n\n"
-            f"Посети канал <#{config.REGISTRATUM_CHANNEL_ID}>, чтобы подать заявку "
-            "и получить соответствующий статус.\n\n"
+            f"Зайди в {channel.mention}, чтобы подать заявку и получить свой статус.\n\n"
             "*Senatus Populusque Legionis*",
             dm_view,
         ):
             log.info("Не удалось написать в личку %s: личка закрыта", member)
-
-        channel = member.guild.get_channel(config.REGISTRATUM_CHANNEL_ID)
-        if channel is None:
-            log.error("Канал Регистратума %s не найден", config.REGISTRATUM_CHANNEL_ID)
-            return
-        embed = discord.Embed(
-            title="🏛️ Ave, путник!",
-            description=(
-                f"Добро пожаловать к воротам Легиона, {member.mention}.\n\n"
-                "📝 Хотите в наши ряды — нажмите «Вступить в Легион».\n"
-                "🤝 Если вы из союзного полка, нажмите «Я союзник».\n"
-                "🛡️ Если вы играете за варденов, нажмите «Я варден».\n\n"
-                "Офицеры рассмотрят анкету и ответят вам в личные сообщения."
-            ),
-            color=discord.Color.dark_red(),
-        )
-        embed.set_thumbnail(url=member.display_avatar.url)
-        try:
+        try:  # без отдельной карточки — просто зовём по имени к закреплённому меню
             greeting = await channel.send(
-                content=member.mention,
-                embed=embed,
-                view=RegistrationView(),
+                f"🏛️ Ave, {member.mention}! Пройди регистрацию — кнопки в закреплённом меню "
+                "(📌 вверху ветки): легионер, союзник или варден.",
                 allowed_mentions=discord.AllowedMentions(users=True),
             )
             remember_greeting(member.id, greeting)
-            log.info("Поприветствовал новичка %s (%s)", member, member.id)
+            log.info("Позвал новичка %s (%s) в Регистратум", member, member.id)
         except discord.HTTPException as e:
-            log.error("Не удалось поприветствовать %s: %s", member, e)
+            log.error("Не удалось позвать %s: %s", member, e)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
@@ -585,38 +683,35 @@ class Registration(commands.Cog):
     @app_commands.guild_only()
     async def post_panel(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
-        channel = interaction.guild.get_channel(config.REGISTRATUM_CHANNEL_ID) or interaction.channel
-        embed = discord.Embed(
-            title="🏛️ РЕГИСТРАТУМ ЛЕГИОНА",
-            description=(
-                "AVE! Приветствуем тебя!\n\n"
-                "⚔️ Кто ты, воин?\n\n"
-                "📜 Желаешь вступить в ряды Легиона? Нажми «Вступить в Легион» и заполни анкету.\n\n"
-                "🤝 Прибыл из союзного полка? Нажми «Я союзник», чтобы получить соответствующий статус.\n\n"
-                "🛡️ Сражаешься на стороне варденов? Нажми «Я варден».\n\n"
-                "Офицерский состав рассмотрит твою анкету и свяжется с тобой в личных сообщениях.\n\n"
-                "*Senatus Populusque Legionis*"
-            ),
-            color=discord.Color.dark_red(),
-        )
-        try:
-            panel = await channel.send(embed=embed, view=RegistrationView())
-        except discord.Forbidden:
-            await interaction.followup.send(
-                f"У бота нет прав писать в {channel.mention}. Дайте роли бота в этом канале права "
-                "«Просматривать канал», «Отправлять сообщения» и «Встраивать ссылки».",
-                ephemeral=True,
-            )
+        data = _threads()
+        data.pop("registratum", None)
+        _save_threads(data)
+        channel = await registratum(interaction.client)
+        if channel is None or not isinstance(channel, discord.Thread):
+            await interaction.followup.send("Не нашёл канал «Форум» — ветку Регистратума создать негде.",
+                                            ephemeral=True)
             return
+        await interaction.followup.send(f"✅ Регистратум — ветка {channel.mention} в Форуме, меню закреплено.",
+                                        ephemeral=True)
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        if getattr(self, "_started", False):
+            return
+        self._started = True
         try:
-            await panel.pin(reason="Панель Регистратума")
-            note = "и закреплена"
-        except discord.HTTPException:
-            note = (
-                "но закрепить её не вышло: дайте боту право «Закреплять сообщения» "
-                "(или «Управлять сообщениями») либо закрепите вручную"
-            )
-        await interaction.followup.send(f"✅ Панель опубликована в {channel.mention} {note}.", ephemeral=True)
+            await registratum(self.bot)
+            await principia(self.bot)
+        except Exception:
+            log.exception("Ветки Регистратума / Принципии")
+
+    @commands.Cog.listener()
+    async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
+        if after.id in _threads().values() and after.archived and not after.locked:
+            try:
+                await after.edit(archived=False)
+            except discord.HTTPException:
+                pass
 
 
 async def setup(bot: commands.Bot) -> None:
