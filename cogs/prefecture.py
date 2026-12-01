@@ -391,11 +391,16 @@ async def create_order_thread(client: discord.Client, o: dict, channel) -> None:
         pass
     try:
         card = await thread.send(
-            content=(f"{'🔴 Срочный заказ! ' if o['priority'] == 'urgent' else '📦 Новый заказ! '}"
-                     f"{fabrum_plus_mentions(channel.guild)} · заказчик <@{o['author_id']}>\n"
+            content=(f"{'🔴 Срочный заказ' if o['priority'] == 'urgent' else '📦 Новый заказ'} · заказчик <@{o['author_id']}>\n"
                      "Здесь обсуждаем заказ. Кнопки: 🙋 взять · следующий этап · ↩️ отказаться · 🗑️ удалить."),
             embed=order_embed(o), view=order_view(o),
-            allowed_mentions=discord.AllowedMentions(users=True, roles=True))
+            allowed_mentions=discord.AllowedMentions.none())
+        try:  # заказчика — в ветку без пинга
+            await thread.add_user(discord.Object(id=o["author_id"]))
+            from cogs.warehouses import drop_added_later
+            drop_added_later(thread)
+        except discord.HTTPException:
+            pass
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_card:{o['id']}", str(card.id)))
         db.conn.commit()
     except discord.HTTPException:
@@ -679,7 +684,7 @@ async def repost_orders_list(client: discord.Client) -> None:
 
 
 ORDER_ACTIONS = {
-    "join": "🔓 Получить доступ к заказам",
+    "join": "📥 Получить заказ",
     "open": "📋 Заказы",
     "take": "🙋 Взять заказ",
     "next": "⏩ Следующий этап",
@@ -861,7 +866,7 @@ async def ask_order(interaction: discord.Interaction, act: str) -> None:
         except Exception:
             vehicles = []
         if items or vehicles:
-            await interaction.response.send_message("**🔓 Получить доступ** — выберите заказы и технику:",
+            await interaction.response.send_message("**📥 Получить заказ** — выберите заказы (и технику):",
                                                     view=OrderPickView(act, items[:13], vehicles), ephemeral=True)
             return
     if not items:
@@ -1203,7 +1208,7 @@ def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏭 ПРЕФЕКТУРА",
         description="Заказы и техника (суперфтанки, эсминцы…): у каждого своя ветка, списки — ниже.\n"
-                    "О новом заказе или технике бот сообщит пингом в их ветке.",
+                    "📥 «Получить заказ» — выберите заказ, и бот добавит вас в его ветку.",
         color=discord.Color.orange(),
     )
 

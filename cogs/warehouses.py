@@ -682,12 +682,16 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
         roles_ping = False
         if private:
             intro += "\n🔒 Личный склад — ветку видят владелец и командование."
-        elif wh["category"] == "vehicle":  # новая техника в Префектуре — зовём Фабрумов и выше
-            from cogs.prefecture import fabrum_plus_mentions
-            intro = f"🚜 Новая техника! {fabrum_plus_mentions(target.guild)} · владелец <@{wh['owner_id']}>"
-            roles_ping = True
+        elif wh["category"] == "vehicle":  # техника в Префектуре — без пингов, владельца добавляем тихо
+            intro = f"🚜 Техника · владелец <@{wh['owner_id']}>"
+            try:
+                await thread.add_user(discord.Object(id=wh["owner_id"]))
+                drop_added_later(thread)
+            except discord.HTTPException:
+                pass
         msg = await thread.send(content=intro, embed=embed, view=view,
-                                allowed_mentions=discord.AllowedMentions(users=True, roles=roles_ping))
+                                allowed_mentions=discord.AllowedMentions(
+                                    users=wh["category"] != "vehicle", roles=roles_ping))
         _meta_set(f"wh_card:{wid}", str(msg.id))
         if private:
             # личный склад: зовём только владельца и старших офицеров; пинг удалится через минуту
