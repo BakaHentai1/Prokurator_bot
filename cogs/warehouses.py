@@ -1515,6 +1515,7 @@ PANEL_ACTIONS = [
     ("reset", "Сброс складов (Принцепс)", "⚠️"),
 ]
 ACTION_LABELS = dict([(v, l) for v, l, e in PANEL_ACTIONS] + [("pw", "Пароль от склада"),
+                                                              ("join", "Получить доступ к складу"),
                                                               ("refresh", "Обновить склад"),
                                                               ("delete", "Удалить склад")])
 
@@ -1525,6 +1526,7 @@ def picker_items(member: discord.abc.User, action: str) -> list[dict]:
         "pw": lambda w: w["status"] != "closed" and can(member, w, "password"),
         "delete": lambda w: can_delete(member, w),
         "open": lambda w: can_see(member, w),
+        "join": lambda w: w["status"] != "closed" and can_see(member, w),
         "screen": lambda w: w["status"] != "closed" and can(member, w, "edit"),
     }
     ok = checks[action]
@@ -1542,6 +1544,31 @@ def wh_option(w: dict) -> discord.SelectOption:
                                 emoji=STATUS_DOTS.get(w["status"]) or None)
 
 
+async def join_threads(interaction: discord.Interaction, wids: list[int]) -> None:
+    """Добавить человека в ветки выбранных складов — они появятся у него слева."""
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    done, failed = [], []
+    for wid in wids:
+        wh = db.get(wid)
+        if wh is None or not can_see(interaction.user, wh):
+            continue
+        thread = await _get_thread(interaction.client, thread_id(wid))
+        if thread is None:
+            await publish_card(interaction.client, wid)  # ветки ещё нет — создать
+            thread = await _get_thread(interaction.client, thread_id(wid))
+        try:
+            if thread.archived:
+                await thread.edit(archived=False, locked=True)
+            await thread.add_user(interaction.user)
+            done.append(f"<#{thread.id}>")
+        except (discord.HTTPException, AttributeError):
+            failed.append(f"№{wid}")
+    text = ("🔓 Доступ открыт: " + " ".join(done)) if done else "Не удалось открыть доступ."
+    if failed:
+        text += f"\n⚠️ Не вышло: {', '.join(failed)}"
+    await interaction.followup.send(text, ephemeral=True)
+
+
 class PickerView(discord.ui.View):
     """Выбор склада для действия из меню панели. Больше 25 — сначала гекс."""
 
@@ -1555,7 +1582,10 @@ class PickerView(discord.ui.View):
             sel.callback = self.pick_region
         else:
             shown = [w for w in items if region is None or w["region"] == region][:25]
-            sel = discord.ui.Select(placeholder="Выберите склад", options=[wh_option(w) for w in shown])
+            many = action == "join"
+            sel = discord.ui.Select(placeholder="Выберите склады (можно несколько)" if many else "Выберите склад",
+                                    options=[wh_option(w) for w in shown],
+                                    max_values=len(shown) if many else 1)
             sel.callback = self.pick
         self.add_item(sel)
 
@@ -1564,6 +1594,9 @@ class PickerView(discord.ui.View):
         await interaction.response.edit_message(view=PickerView(self.action, self.items, region))
 
     async def pick(self, interaction: discord.Interaction) -> None:
+        if self.action == "join":
+            await join_threads(interaction, [int(v) for v in interaction.data["values"]])
+            return
         wid = int(interaction.data["values"][0])
         if self.action == "open":
             wh = db.get(wid)
@@ -1587,6 +1620,10 @@ class PanelView(discord.ui.View):
             await deny(interaction)
             return
         await interaction.response.send_modal(WarehouseForm())
+
+    @discord.ui.button(label="Получить доступ", emoji="🔓", style=discord.ButtonStyle.primary, custom_id="whp:join")
+    async def join_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.pick(interaction, "join")
 
     @discord.ui.button(label="Обновить", emoji="♻️", style=discord.ButtonStyle.primary, custom_id="whp:refresh")
     async def refresh_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
