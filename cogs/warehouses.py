@@ -863,13 +863,13 @@ class WarehouseForm(discord.ui.Modal):
             self.name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
         self.place = discord.ui.TextInput(label="Гекс / регион", max_length=120,
                                           placeholder="Например: Deadlands / Abandoned Ward (регион можно не писать)")
-        self.password = discord.ui.TextInput(label="Пароль" + (" (если есть)" if vehicle else " склада"),
-                                             max_length=64, required=not vehicle)
+        self.password = None if vehicle else discord.ui.TextInput(label="Пароль склада", max_length=64)
         self.created_ago = discord.ui.TextInput(
             label="Доступ обновлён … часов назад" if vehicle else "Создан в игре примерно … часов назад",
             placeholder="Пусто или 0 — только что. Например: 5 или 1,5", max_length=10, required=False)
         for item in (self.name, self.place, self.password, self.created_ago):
-            self.add_item(item)
+            if item is not None:
+                self.add_item(item)
         self.category = None
         if not vehicle:
             cats = [c for c in (allowed_categories(member) if member is not None else ["general"]) if c != "vehicle"]
@@ -886,7 +886,7 @@ class WarehouseForm(discord.ui.Modal):
             return
         region, coords = split_place(self.place.value)
         draft = {
-            "password": self.password.value.strip(),
+            "password": self.password.value.strip() if self.password else "",
             "game_created_at": int(time.time() - hours * 3600),
             "name": self.name.value.strip(),
             "region": region,
@@ -1011,7 +1011,7 @@ async def save_new_warehouse(interaction: discord.Interaction, view, from_modal:
     )
     error = await publish_card(interaction.client, wid)
     wh = db.get(wid)
-    text = f"✅ Склад №{wid} «{wh['name']}» зарегистрирован" + (
+    text = f"✅ {'Техника' if wh['category'] == 'vehicle' else 'Склад'} №{wid} «{wh['name']}» зарегистрирован" + (
         " — он виден только вам и высшему командованию." if wh["category"] == "personal"
         else " — у него своя ветка в канале.")
     if thread_id(wid):
@@ -1045,13 +1045,14 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
         super().__init__()
         self.wid = wh["id"]
         place = wh["region"] + (f" / {wh['coords']}" if wh["coords"] else "")
-        self.name = discord.ui.TextInput(label="Название или номер склада", max_length=80, default=wh["name"])
+        self.name = discord.ui.TextInput(label="Что за техника" if wh["category"] == "vehicle"
+                                         else "Название или номер склада", max_length=80, default=wh["name"])
         self.place = discord.ui.TextInput(label="Гекс / регион", max_length=120, default=place,
                                           placeholder="Например: Deadlands / Abandoned Ward")
         self.add_item(self.name)
         self.add_item(self.place)
         self.password = None
-        if member is None or can(member, wh, "set_password"):
+        if wh["category"] != "vehicle" and (member is None or can(member, wh, "set_password")):
             self.password = discord.ui.TextInput(label="Пароль склада", max_length=64, default=wh["password"] or "")
             self.add_item(self.password)
         self.owner = discord.ui.UserSelect(default_values=[discord.Object(id=wh["owner_id"])], required=True)
