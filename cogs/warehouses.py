@@ -1850,7 +1850,7 @@ def panel_view() -> discord.ui.View:
     view = PanelView()
     for item in list(view.children):
         if getattr(item, "custom_id", "") in ("whp:list", "whp:mine", "whp:reset", "whp:refresh", "whp:delete",
-                                              "whp:vehicle"):
+                                              "whp:vehicle", "whp:join"):
             view.remove_item(item)
     return view
 
