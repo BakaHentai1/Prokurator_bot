@@ -745,27 +745,12 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
         if i == 0:
             e.title = f"{title}: {len(items)}"
         out.append(e)
-    out[-1].set_footer(text="Список обновляется сам · действия — в меню панели «⋯ Ещё»")
+    out[-1].set_footer(text="Список обновляется сам · нажмите на название — откроется ветка склада")
     return out
 
 
 async def update_lists(client: discord.Client) -> None:
-    """Списка складов больше нет — склады видны веткам канала. Убираем старое сообщение-список."""
-    for cid in {config.SECRETARIUM_CHANNEL_ID, config.OFFICER_WAREHOUSE_CHANNEL_ID} - {0, None}:
-        key = f"list:{cid}"
-        value = _meta_get(key)
-        if not value:
-            continue
-        channel = client.get_channel(cid)
-        if channel is not None:
-            try:
-                await channel.get_partial_message(int(value)).delete()
-            except discord.HTTPException:
-                pass
-        _meta_set(key, None)
-
-
-async def _old_update_lists(client: discord.Client) -> None:
+    """Список складов под панелью (без паролей). Название — ссылка на ветку склада."""
     active = [w for w in db.all() if w["status"] != "closed" and w["category"] != "personal"]
     officer_ch = config.OFFICER_WAREHOUSE_CHANNEL_ID
     targets = {config.SECRETARIUM_CHANNEL_ID: [w for w in active if not (officer_ch and w["category"] == "officer")]}
@@ -1953,7 +1938,7 @@ class WarResetChoice(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ СЕКРЕТАРИУМ",
-        description="Учёт складов Легиона: у каждого склада — своя ветка (список веток — значок 🧵 вверху канала).\n"
+        description="Учёт складов Легиона: список — ниже, у каждого склада своя ветка.\n"
                     "В ветке склада — пароль, ♻️ обновить, 🗑️ удалить, ⋯ ещё — изменить.\n"
                     "Личные склады видят только их владельцы и высшее командование.",
         color=discord.Color.dark_red(),
