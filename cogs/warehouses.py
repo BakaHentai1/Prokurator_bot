@@ -405,11 +405,10 @@ MENU_OPEN = [
     ("edit", "Изменить данные (название, место)", "✏️"),
     ("owner", "Сменить владельца", "👤"),
     ("setpw", "Сменить пароль", "🔄"),
-    ("status", "Статус / категория", "📊"),
+    ("status", "Сменить категорию", "🏷️"),
     ("log", "Журнал", "📜"),
 ]
 MENU_CLOSED = [
-    ("status", "Статус / категория", "📊"),
     ("log", "Журнал", "📜"),
 ]
 MENU_VERSION = "3"  # меняется, когда в меню карточки добавляются пункты — старые карточки обновятся при запуске
@@ -1138,10 +1137,7 @@ class StatusView(discord.ui.View):
             elif not can_edit:
                 continue
             options.append(discord.SelectOption(label=label, value=key))
-        if options:
-            self.status_select.options = options
-        else:
-            self.remove_item(self.status_select)
+        self.remove_item(self.status_select)  # статус больше не меняется вручную — только категория
 
         categories = [c for c in allowed_categories(member, wh) if c != wh["category"]]
         if can_edit and categories and wh["status"] != "closed":
@@ -1252,7 +1248,7 @@ async def on_card_button(interaction: discord.Interaction, action: str, wid: int
             await deny(interaction)
             return
         await interaction.response.send_message(
-            f"Склад №{wh['id']} · сейчас: {STATUSES[wh['status']][0]}, {CATEGORIES[wh['category']]}",
+            f"Склад №{wh['id']} · категория сейчас: {CATEGORIES[wh['category']]}",
             view=view,
             ephemeral=True,
         )
@@ -2005,8 +2001,8 @@ class Warehouses(commands.Cog):
         # недоделанные после перезапуска добавления людей в ветки — повторить
         db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
         db.conn.commit()
-        if _meta_get("cards_v") != "8":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "8")
+        if _meta_get("cards_v") != "9":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "9")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
