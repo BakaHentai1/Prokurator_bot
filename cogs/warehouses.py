@@ -1853,7 +1853,7 @@ class PanelView(discord.ui.View):
     async def old_mine(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.mine(interaction)
 
-    @discord.ui.button(emoji="⚠️", style=discord.ButtonStyle.danger, custom_id="whp:reset", row=0)
+    @discord.ui.button(emoji="⚠️", style=discord.ButtonStyle.primary, custom_id="whp:reset", row=0)
     async def old_reset(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not can_reset(interaction.user):
             await deny(interaction, "⛔ Сброс складов доступен только Принцепсу.")
@@ -2050,7 +2050,22 @@ class Warehouses(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         """В ветке склада: скриншоты могут кидать Фабрумы и выше, текст — только Консулы, Принцепс и админы."""
-        if message.author.bot or not isinstance(message.channel, discord.Thread) or message.guild is None:
+        if message.author.bot or message.guild is None:
+            return
+        # Сам канал Секретариума: писать могут только высшие звания, остальные — через панель и в ветках
+        if message.channel.id == config.SECRETARIUM_CHANNEL_ID:
+            if not is_high(message.author) and message.type in (discord.MessageType.default,
+                                                               discord.MessageType.reply):
+                try:
+                    await message.delete()
+                    from cogs.janitor import later
+                    later(await message.channel.send(
+                        f"{message.author.mention} в Секретариуме пишут только в ветках складов — "
+                        "сам канал только для панели.", allowed_mentions=discord.AllowedMentions(users=True)), 30)
+                except discord.HTTPException:
+                    pass
+            return
+        if not isinstance(message.channel, discord.Thread):
             return
         if not self.bot.intents.message_content:
             return  # без чтения сообщений бот не видит вложений — ничего не трогаем
