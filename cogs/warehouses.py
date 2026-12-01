@@ -1521,6 +1521,8 @@ class DeleteModal(discord.ui.Modal):
 
 
 async def delete_warehouse(client: discord.Client, user: discord.abc.User, wh: dict) -> None:
+    from cogs.janitor import archive_card
+    await archive_card(client, card_embed(wh), "Склад удалён")
     owner = f"владелец <@{wh['owner_id']}>"
     await audit(client, user, wh, "delete", f"{owner}; место: {wh['region']}" + (f" / {wh['coords']}" if wh['coords'] else ""))
     await clear_reminders(client, wh["id"])

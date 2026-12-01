@@ -444,11 +444,17 @@ async def close_order_thread(client: discord.Client, oid: int, status: str) -> N
     thread = client.get_channel(tid) if tid else None
     if thread is None:
         return
+    from cogs.janitor import archive_card, later_channel
+    o = db.get(oid)
+    if o is not None:
+        await archive_card(client, order_embed(o), "Заказ закрыт")
     try:
-        await thread.send(f"🔒 Заказ закрыт: {STATUSES[status][0]}. Ветка закрыта.")
-        await thread.edit(archived=True, locked=True)
+        await thread.send(f"🔒 Заказ закрыт: {STATUSES[status][0]}. Ветка удалится через 15 минут "
+                          "(копия карточки — в «Инвентариуме»).")
+        await thread.edit(locked=True)
     except discord.HTTPException:
         pass
+    later_channel(thread.id, 15 * 60)
 
 
 async def dm(client: discord.Client, user_id: int, text: str) -> None:

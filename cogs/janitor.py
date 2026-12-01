@@ -217,6 +217,29 @@ def later(message: discord.Message | None, seconds: int) -> discord.Message | No
     return message
 
 
+def later_channel(channel_id: int, seconds: int) -> None:
+    """Удалить ветку/канал целиком через seconds секунд (переживает перезапуск)."""
+    items = _load()
+    items.append([channel_id, 0, int(time.time()) + seconds])
+    _save(items)
+
+
+async def archive_card(client: discord.Client, embed: discord.Embed, title: str) -> None:
+    """Резервная копия карточки (заказа, склада) — в «Инвентариум»."""
+    if not config.AUDIT_CHANNEL_ID:
+        return
+    channel = client.get_channel(config.AUDIT_CHANNEL_ID)
+    if channel is None:
+        return
+    copy = discord.Embed.from_dict(embed.to_dict())
+    copy.title = f"🗄️ {title} · {copy.title or ''}"[:256]
+    copy.set_footer(text=f"Копия на {time.strftime('%d.%m.%Y %H:%M', time.gmtime(time.time() + config.TZ_OFFSET * 3600))}")
+    try:
+        await channel.send(embed=copy, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as e:
+        log.warning("Копия карточки в Инвентариум не ушла: %s", e)
+
+
 class Janitor(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -242,9 +265,17 @@ class Janitor(commands.Cog):
                 continue
             channel = self.bot.get_channel(cid)
             if channel is None:
+                try:
+                    channel = await self.bot.fetch_channel(cid) if mid == 0 else None
+                except discord.HTTPException:
+                    channel = None
+            if channel is None:
                 continue
             try:
-                await channel.get_partial_message(mid).delete()
+                if mid == 0:  # удалить ветку целиком
+                    await channel.delete()
+                else:
+                    await channel.get_partial_message(mid).delete()
             except discord.NotFound:
                 pass
             except discord.HTTPException:
