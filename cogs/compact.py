@@ -11,7 +11,8 @@ def _call(old_view_cls, item_name: str):
     """Вызывает обработчик старой кнопки по имени."""
     async def run(interaction: discord.Interaction) -> None:
         view = old_view_cls()
-        await getattr(view, item_name).callback(interaction)
+        attr = getattr(view, item_name)
+        await getattr(attr, "callback", attr)(interaction)
     return run
 
 
@@ -23,6 +24,7 @@ class MenuPanel(discord.ui.View):
     placeholder = "Выберите действие…"
     options: list[tuple[str, str, str]] = []
     button: tuple[str, str, str, str] | None = None  # (подпись, эмодзи, имя, custom_id)
+    extra_buttons: list[tuple[str, str, str, str]] = []  # ещё кнопки в том же ряду
 
     def __init__(self) -> None:
         super().__init__(timeout=None)
@@ -35,6 +37,10 @@ class MenuPanel(discord.ui.View):
         if self.button:
             label, emoji, name, custom_id = self.button
             btn = discord.ui.Button(label=label, emoji=emoji, style=discord.ButtonStyle.success, custom_id=custom_id)
+            btn.callback = _call(self.old_cls, name)
+            self.add_item(btn)
+        for label, emoji, name, custom_id in self.extra_buttons:
+            btn = discord.ui.Button(label=label, emoji=emoji, style=discord.ButtonStyle.primary, custom_id=custom_id)
             btn.callback = _call(self.old_cls, name)
             self.add_item(btn)
 
@@ -89,10 +95,14 @@ def prefecture_panel() -> type[MenuPanel]:
         menu_id = "pref:menu"
         placeholder = "🏭 Префектура…"
         button = ("Новый заказ", "➕", "new", "pref:new2")
+        extra_buttons = [
+            ("Взять", "🙋", "take_order", "pref:take"),
+            ("Следующий этап", "⏩", "next_order", "pref:next"),
+        ]
         options = [
-            ("Открытые заказы", "📋", "open_list"),
-            ("Мои заказы", "🙋", "mine"),
-            ("Поставил в MPF", "🏗️", "mpf_add"),
+            ("Отказаться от заказа", "↩️", "drop_order"),
+            ("Отменить заказ", "🚫", "cancel_order"),
+            ("Мои заказы", "👤", "mine"),
             ("Сбор на добычу (офицеры)", "⛏️", "gathering"),
             ("Ресурсы", "📦", "resources"),
         ]

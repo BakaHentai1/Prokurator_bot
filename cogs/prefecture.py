@@ -8,6 +8,7 @@
 Бот пишет в личку, когда готово, и напоминает в канале, если не забрали за 2 часа.
 /префектура — закреплённая панель. Данные — в отдельном файле data/prefecture.db.
 """
+import asyncio
 import logging
 import re
 import sqlite3
@@ -128,7 +129,7 @@ class DB:
     def open_orders(self) -> list[dict]:
         marks = ",".join("?" * len(OPEN))
         return [dict(r) for r in self.conn.execute(
-            f"SELECT * FROM orders WHERE status IN ({marks}) AND message_id IS NOT NULL "
+            f"SELECT * FROM orders WHERE status IN ({marks}) "
             "ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, "
             "deadline IS NULL, deadline, id", OPEN)]
 
@@ -301,6 +302,7 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
             if o["status"] == "new":
                 db.set(oid, status="taken")
             db.log(oid, user.id, "taken")
+            await order_thread(interaction.client, o, user)
             if user.id != o["author_id"]:
                 await dm(interaction.client, o["author_id"],
                          f"🙋 {user.display_name} взял ваш заказ №{oid}. {order_link(o)}")
@@ -326,7 +328,76 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
                 await dm(interaction.client, o["author_id"], f"🚚 Ваш заказ №{oid} {what}. {order_link(o)}")
 
     o = db.get(oid)
-    await interaction.response.edit_message(embed=order_embed(o), view=order_view(o))
+    if o["status"] in ("delivered", "cancelled"):
+        await close_order_thread(interaction.client, oid, o["status"])
+    schedule_orders_list(interaction.client)
+    if interaction.message is not None and o["message_id"] and interaction.message.id == o["message_id"]:
+        await interaction.response.edit_message(embed=order_embed(o), view=order_view(o))  # старая карточка
+    else:
+        await interaction.response.edit_message(
+            content=f"✅ Заказ №{oid}: {STATUSES[o['status']][0]}", embed=None, view=None)
+
+
+# ---------- приватная ветка заказа ----------
+
+def senior_role_ids() -> list[int]:
+    return [r for r in (config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID) if r]
+
+
+def order_thread_id(oid: int) -> Optional[int]:
+    row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (f"order_thread:{oid}",)).fetchone()
+    return int(row[0]) if row else None
+
+
+async def order_thread(client: discord.Client, o: dict, taker: discord.abc.User) -> None:
+    """Приватная ветка для заказа: заказчик, исполнители, Принцепс, Консулы, Префект."""
+    tid = order_thread_id(o["id"])
+    thread = client.get_channel(tid) if tid else None
+    if thread is not None:  # ветка уже есть — добавить нового исполнителя
+        try:
+            if thread.archived:
+                await thread.edit(archived=False)
+            await thread.add_user(taker)
+            await thread.send(f"🙋 {taker.mention} тоже взял заказ.", allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
+        return
+    channel = client.get_channel(o["channel_id"]) or client.get_channel(prefecture_channel_id() or 0)
+    if channel is None or not hasattr(channel, "create_thread"):
+        return
+    first = o["items"].splitlines()[0]
+    try:
+        thread = await channel.create_thread(name=f"📦 Заказ №{o['id']} — {first}"[:100],
+                                             type=discord.ChannelType.private_thread, invitable=False,
+                                             reason=f"Заказ №{o['id']}")
+    except discord.HTTPException as e:
+        log.warning("Ветка заказа %s не создана: %s", o["id"], e)
+        return
+    db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_thread:{o['id']}", str(thread.id)))
+    db.conn.commit()
+    roles = senior_role_ids()
+    guild = channel.guild
+    prefect = [r.id for r in guild.roles if "префект" in r.name.casefold()] if guild else []
+    mentions = " ".join(f"<@&{r}>" for r in roles + prefect)
+    text = (f"📦 **Заказ №{o['id']}**\n{o['items'][:1500]}\n➡️ {destination_text(o)}\n\n"
+            f"Заказчик: <@{o['author_id']}> · Исполнитель: {taker.mention}\n"
+            f"Здесь обсуждаем заказ. Ветку видят только участники и старшие офицеры.\n{mentions}")
+    try:
+        await thread.send(text[:2000], allowed_mentions=discord.AllowedMentions(users=True, roles=True))
+    except discord.HTTPException:
+        pass
+
+
+async def close_order_thread(client: discord.Client, oid: int, status: str) -> None:
+    tid = order_thread_id(oid)
+    thread = client.get_channel(tid) if tid else None
+    if thread is None:
+        return
+    try:
+        await thread.send(f"🔒 Заказ закрыт: {STATUSES[status][0]}. Ветка закрыта.")
+        await thread.edit(archived=True, locked=True)
+    except discord.HTTPException:
+        pass
 
 
 async def dm(client: discord.Client, user_id: int, text: str) -> None:
@@ -432,22 +503,173 @@ class OrderSetupView(discord.ui.View):
         await interaction.response.edit_message(content="⏳ Публикую…", view=None)
         oid = db.create(self.draft)
         o = db.get(oid)
-        ping = None
-        mentions = discord.AllowedMentions.none()
-        if o["priority"] == "urgent" and config.FABRUM_ROLE_ID:
-            ping = f"<@&{config.FABRUM_ROLE_ID}> 🔴 срочный заказ!"
-            mentions = discord.AllowedMentions(roles=True)
-        try:
-            message = await interaction.channel.send(content=ping, embed=order_embed(o), view=order_view(o),
-                                                     allowed_mentions=mentions)
-        except discord.HTTPException as e:
-            db.set(oid, status="cancelled")
-            await interaction.edit_original_response(content=f"Не удалось опубликовать: {e.text or e}")
-            return
-        db.set(oid, message_id=message.id)
         db.log(oid, interaction.user.id, "new")
-        await interaction.edit_original_response(content=f"✅ Заказ №{oid} опубликован: {message.jump_url}")
+        if o["priority"] == "urgent" and config.FABRUM_ROLE_ID:
+            try:
+                from cogs.janitor import later
+                first = o["items"].splitlines()[0][:100]
+                later(await interaction.channel.send(
+                    f"<@&{config.FABRUM_ROLE_ID}> 🔴 срочный заказ №{oid}: {first}",
+                    allowed_mentions=discord.AllowedMentions(roles=True)), 6 * 3600)
+            except discord.HTTPException:
+                pass
+        schedule_orders_list(interaction.client)
+        await interaction.edit_original_response(content=f"✅ Заказ №{oid} добавлен в список заказов.")
         log.info("Заказ %s создан (%s)", oid, interaction.user)
+
+
+# ---------- общий список заказов (одно сообщение под панелью) ----------
+
+_orders_task: Optional[asyncio.Task] = None
+_orders_dirty = False
+
+
+def schedule_orders_list(client: discord.Client, delay: float = 3) -> None:
+    global _orders_task, _orders_dirty
+    _orders_dirty = True
+    if _orders_task and not _orders_task.done():
+        return
+    async def run() -> None:
+        global _orders_dirty
+        while _orders_dirty:
+            await asyncio.sleep(delay)
+            _orders_dirty = False
+            try:
+                await update_orders_list(client)
+            except Exception:
+                log.exception("Список заказов")
+    try:
+        _orders_task = asyncio.get_running_loop().create_task(run())
+    except RuntimeError:
+        pass
+
+
+PRIORITY_ORDER = {"urgent": 0, "normal": 1, "low": 2}
+
+
+def orders_embeds() -> list[discord.Embed]:
+    items = sorted(db.open_orders(), key=lambda o: (PRIORITY_ORDER.get(o["priority"], 1), o["id"]))
+    if not items:
+        return [discord.Embed(title="📋 Заказы", description="Открытых заказов нет.", color=discord.Color.orange())]
+    blocks = []
+    for o in items:
+        first = o["items"].splitlines()[0][:90]
+        takers = " ".join(f"<@{u}>" for u in db.takers(o["id"])) or "никто"
+        when = ""
+        if o["deadline"]:
+            when = f" · 🔴 просрочен" if overdue(o) else f" · до <t:{o['deadline']}:R>"
+        tid = order_thread_id(o["id"])
+        chat = f" · [💬 ветка](https://discord.com/channels/{config.GUILD_ID}/{tid})" if tid else ""
+        blocks.append(f"{PRIORITIES[o['priority']].split()[0]} **№{o['id']}** {first}\n"
+                      f"└ {STATUSES[o['status']][0]} · ➡️ {destination_text(o)[:60]} · 🙋 {takers}{when}{chat}")
+    embeds, chunk = [], ""
+    for b in blocks:
+        if len(chunk) + len(b) + 2 > 3900:
+            embeds.append(chunk)
+            chunk = ""
+        chunk += b + "\n\n"
+    embeds.append(chunk)
+    out = [discord.Embed(description=t.strip(), color=discord.Color.orange()) for t in embeds[:10]]
+    out[0].title = f"📋 Заказы: {len(items)}"
+    out[-1].set_footer(text="Список обновляется сам · действия — кнопками на панели")
+    return out
+
+
+async def update_orders_list(client: discord.Client) -> None:
+    cid = prefecture_channel_id()
+    channel = client.get_channel(cid) if cid else None
+    if channel is None:
+        return
+    embeds = orders_embeds()
+    row = db.conn.execute("SELECT value FROM meta WHERE key = 'orders_list'").fetchone()
+    if row:
+        try:
+            await channel.get_partial_message(int(row[0])).edit(embeds=embeds)
+            return
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as e:
+            log.warning("Список заказов не обновился: %s", e)
+            return
+    try:
+        msg = await channel.send(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as e:
+        log.warning("Список заказов не опубликован: %s", e)
+        return
+    db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('orders_list', ?)", (str(msg.id),))
+    db.conn.commit()
+
+
+async def repost_orders_list(client: discord.Client) -> None:
+    row = db.conn.execute("SELECT value FROM meta WHERE key = 'orders_list'").fetchone()
+    cid = prefecture_channel_id()
+    channel = client.get_channel(cid) if cid else None
+    if row and channel is not None:
+        try:
+            await channel.get_partial_message(int(row[0])).delete()
+        except discord.HTTPException:
+            pass
+    db.conn.execute("DELETE FROM meta WHERE key = 'orders_list'")
+    db.conn.commit()
+    await update_orders_list(client)
+
+
+ORDER_ACTIONS = {
+    "take": "🙋 Взять заказ",
+    "next": "⏩ Следующий этап",
+    "drop": "↩️ Отказаться от заказа",
+    "cancel": "🚫 Отменить заказ",
+}
+
+
+def pick_orders(member: discord.abc.User, act: str) -> list[dict]:
+    items = db.open_orders()
+    officer = has_any(member, officer_roles()) or is_admin(member) or is_prefect(member)
+    if act == "take":
+        items = [o for o in items if member.id not in db.takers(o["id"])] if is_worker(member) else []
+    elif act == "next":
+        items = [o for o in items if member.id in db.takers(o["id"]) or member.id == o["author_id"] or officer]
+    elif act == "drop":
+        items = [o for o in items if member.id in db.takers(o["id"])]
+    elif act == "cancel":
+        items = [o for o in items if can_cancel(member, o)]
+    return sorted(items, key=lambda o: (PRIORITY_ORDER.get(o["priority"], 1), o["id"]))[:25]
+
+
+class OrderPickView(discord.ui.View):
+    def __init__(self, act: str, items: list[dict]) -> None:
+        super().__init__(timeout=600)
+        self.act = act
+        options = []
+        for o in items:
+            step = f" → {NEXT_STEP[o['status']][1]}" if act == "next" else ""
+            options.append(discord.SelectOption(
+                label=f"№{o['id']} {o['items'].splitlines()[0]}"[:100], value=str(o["id"]),
+                description=f"{STATUSES[o['status']][0]}{step} · {destination_text(o)}"[:100],
+                emoji=PRIORITIES[o["priority"]].split()[0]))
+        sel = discord.ui.Select(placeholder="Выберите заказ", options=options)
+        sel.callback = self.pick
+        self.add_item(sel)
+
+    async def pick(self, interaction: discord.Interaction) -> None:
+        oid = int(interaction.data["values"][0])
+        o = db.get(oid)
+        if o is None or o["status"] not in OPEN:
+            await interaction.response.edit_message(content="Заказ уже закрыт.", view=None)
+            return
+        act = NEXT_STEP[o["status"]][0] if self.act == "next" else self.act
+        await on_order_button(interaction, oid, act)
+
+
+async def ask_order(interaction: discord.Interaction, act: str) -> None:
+    items = pick_orders(interaction.user, act)
+    if not items:
+        text = {"take": "Нет заказов, которые можно взять.", "drop": "Вы не взяли ни одного заказа.",
+                "next": "Нет заказов, которые вы ведёте.", "cancel": "Нет заказов, которые вы можете отменить."}[act]
+        await interaction.response.send_message(text, ephemeral=True)
+        return
+    await interaction.response.send_message(f"**{ORDER_ACTIONS[act]}** — выберите заказ:",
+                                            view=OrderPickView(act, items), ephemeral=True)
 
 
 def list_embed(items: list[dict], title: str) -> discord.Embed:
@@ -630,13 +852,7 @@ class MpfForm(discord.ui.Modal, title="Поставил в MPF"):
             if o["status"] in ("new", "taken"):
                 db.set(order_id, status="production")
                 db.log(order_id, interaction.user.id, "production")
-            o = db.get(order_id)
-            try:
-                channel = interaction.client.get_channel(o["channel_id"])
-                if channel:
-                    await channel.get_partial_message(o["message_id"]).edit(embed=order_embed(o), view=order_view(o))
-            except discord.HTTPException:
-                pass
+            schedule_orders_list(interaction.client)
         await interaction.followup.send(
             f"🏗️ Записано: MPF №{jid}, готово <t:{j['ready_at']}:t> (<t:{j['ready_at']}:R>). Напомню в личку.",
             ephemeral=True)
@@ -685,6 +901,18 @@ async def mpf_tick(client: discord.Client) -> None:
 class PrefecturePanel(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
+
+    async def take_order(self, interaction: discord.Interaction) -> None:
+        await ask_order(interaction, "take")
+
+    async def next_order(self, interaction: discord.Interaction) -> None:
+        await ask_order(interaction, "next")
+
+    async def drop_order(self, interaction: discord.Interaction) -> None:
+        await ask_order(interaction, "drop")
+
+    async def cancel_order(self, interaction: discord.Interaction) -> None:
+        await ask_order(interaction, "cancel")
 
     @discord.ui.button(label="Новый заказ", emoji="➕", style=discord.ButtonStyle.success, custom_id="pref:new")
     async def new(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -772,6 +1000,19 @@ class Prefecture(commands.Cog):
         channel = self.bot.get_channel(cid) if cid else None
         if channel is None:
             return
+        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'orders_cards_removed'").fetchone():
+            for o in db.open_orders():
+                if o["message_id"]:
+                    ch = self.bot.get_channel(o["channel_id"])
+                    if ch is not None:
+                        try:
+                            await ch.get_partial_message(o["message_id"]).delete()
+                        except discord.HTTPException:
+                            pass
+                        await asyncio.sleep(0.7)
+                    db.conn.execute("UPDATE orders SET message_id = NULL WHERE id = ?", (o["id"],))
+            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('orders_cards_removed', '1')")
+            db.conn.commit()
         try:
             from cogs.compact import prefecture_panel
             for m in await channel.pins():
@@ -781,6 +1022,7 @@ class Prefecture(commands.Cog):
                     await m.edit(embed=panel_embed(), view=prefecture_panel()())
         except discord.HTTPException as e:
             log.warning("Не удалось обновить панель Префектуры: %s", e)
+        await update_orders_list(self.bot)
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
@@ -820,12 +1062,7 @@ class Prefecture(commands.Cog):
             people = set(db.takers(o["id"])) | {o["author_id"]}
             for uid in people:
                 await dm(self.bot, uid, f"🔴 Заказ №{o['id']} просрочен. {order_link(o)}")
-            channel = self.bot.get_channel(o["channel_id"])
-            if channel is not None:
-                try:
-                    await channel.get_partial_message(o["message_id"]).edit(embed=order_embed(db.get(o["id"])))
-                except discord.HTTPException:
-                    pass
+            schedule_orders_list(self.bot)
 
     @tasks.loop(minutes=1)
     async def mpf_ticker(self) -> None:
@@ -876,6 +1113,7 @@ class Prefecture(commands.Cog):
             note = "и закреплена"
         except discord.HTTPException:
             note = "но закрепить не вышло: дайте боту право «Закреплять сообщения» или закрепите вручную"
+        await repost_orders_list(interaction.client)  # список — сразу под панелью
         await interaction.followup.send(f"✅ Панель опубликована {note}.", ephemeral=True)
 
 
