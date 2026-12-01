@@ -85,6 +85,7 @@ def default_permissions() -> dict[str, list[int]]:
         (config.CONSUL_ROLE_ID, all_but_perms),
         (config.LEGATE_ROLE_ID, ["search", "create", "password", "officer", "edit", "set_password", "audit"]),
         (config.CENTURION_ROLE_ID, ["search", "create", "password", "officer"]),
+        (config.FABRUM_ROLE_ID, ["search", "password", "edit", "audit"]),  # общие склады: обновлять, менять
     ]
     result: dict[str, list[int]] = {a: [] for a in ACTIONS}
     for role_id, actions in ranks:
@@ -522,8 +523,9 @@ def thread_id(wid: int) -> Optional[int]:
 
 
 def thread_name(wh: dict) -> str:
-    lock = "🔒 " if wh["category"] == "personal" else ""
-    return f"{lock}📦 №{wh['id']} · {wh['name']} — {wh['region']}"[:100]
+    kind = {"general": "Общий", "officer": "Офицерский", "personal": "Личный"}.get(wh["category"], "")
+    icon = CATEGORIES.get(wh["category"], "📦").split()[0]
+    return f"{icon} {kind} · №{wh['id']} {wh['name']} — {wh['region']}"[:100]
 
 
 async def _get_thread(client: discord.Client, tid: Optional[int]):
@@ -2053,8 +2055,13 @@ class Warehouses(commands.Cog):
         # недоделанные после перезапуска добавления людей в ветки — повторить
         db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
         db.conn.commit()
-        if _meta_get("cards_v") != "11":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "11")
+        # Один раз: Фабрумы работают с общими складами (обновлять, изменять, журнал)
+        if config.FABRUM_ROLE_ID and not _meta_get("perm_fabrum_v1"):
+            for action in ("search", "password", "edit", "audit"):
+                db.grant(action, config.FABRUM_ROLE_ID)
+            _meta_set("perm_fabrum_v1", "1")
+        if _meta_get("cards_v") != "12":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "12")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
