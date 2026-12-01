@@ -1853,7 +1853,7 @@ class PanelView(discord.ui.View):
     async def old_mine(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.mine(interaction)
 
-    @discord.ui.button(label="Сброс складов", custom_id="whp:reset", row=4)
+    @discord.ui.button(emoji="⚠️", style=discord.ButtonStyle.danger, custom_id="whp:reset", row=0)
     async def old_reset(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not can_reset(interaction.user):
             await deny(interaction, "⛔ Сброс складов доступен только Принцепсу.")
@@ -1865,8 +1865,8 @@ def panel_view() -> discord.ui.View:
     """Панель для публикации: «Добавить склад» и меню (кнопки складов — в их ветках)."""
     view = PanelView()
     for item in list(view.children):
-        if getattr(item, "custom_id", "") in ("whp:list", "whp:mine", "whp:reset", "whp:refresh", "whp:delete",
-                                              "whp:vehicle", "whp:join"):
+        if getattr(item, "custom_id", "") in ("whp:list", "whp:mine", "whp:refresh", "whp:delete",
+                                              "whp:vehicle", "whp:join", "whp:menu"):
             view.remove_item(item)
     return view
 
