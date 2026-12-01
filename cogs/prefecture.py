@@ -515,8 +515,8 @@ class OrderSetupView(discord.ui.View):
             await interaction.response.send_message(err, ephemeral=True)
             return
         self.draft["deadline"] = when_ts(self)
-        if not is_worker(interaction.user):
-            await no_rights(interaction, "⛔ Заказы создают Фабрумы и офицеры.")
+        if not is_officer(interaction.user):
+            await no_rights(interaction, "⛔ Заказы создают офицеры.")
             return
         self.done = True
         self.stop()
@@ -950,8 +950,8 @@ class PrefecturePanel(discord.ui.View):
 
     @discord.ui.button(label="Новый заказ", emoji="➕", style=discord.ButtonStyle.success, custom_id="pref:new")
     async def new(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not is_worker(interaction.user):
-            await no_rights(interaction, "⛔ Заказы создают Фабрумы и офицеры.")
+        if not is_officer(interaction.user):
+            await no_rights(interaction, "⛔ Заказы создают офицеры. Фабрумы берут их кнопкой «Беру».")
             return
         await interaction.response.send_modal(OrderForm())
 
@@ -1118,11 +1118,11 @@ class Prefecture(commands.Cog):
             return
         await interaction.response.send_modal(MpfForm())
 
-    @app_commands.command(name="заказ", description="Новый производственный заказ (Фабрумы и офицеры)")
+    @app_commands.command(name="заказ", description="Новый производственный заказ (офицеры)")
     @app_commands.guild_only()
     async def new_order(self, interaction: discord.Interaction) -> None:
-        if not is_worker(interaction.user):
-            await no_rights(interaction, "⛔ Заказы создают Фабрумы и офицеры.")
+        if not is_officer(interaction.user):
+            await no_rights(interaction, "⛔ Заказы создают офицеры. Фабрумы берут их кнопкой «Беру».")
             return
         await interaction.response.send_modal(OrderForm())
 
