@@ -366,7 +366,7 @@ async def create_order_thread(client: discord.Client, o: dict, channel) -> None:
     mentions = " ".join(f"<@&{r}>" for r in senior_role_ids() + prefect)
     try:
         card = await thread.send(
-            content=f"<@{o['author_id']}> {mentions}\nЗдесь обсуждаем заказ. Кнопки ниже — взять, этап, отказ, удалить.",
+            content=f"<@{o['author_id']}> {mentions}\nЗдесь обсуждаем заказ. Кнопки: 🙋 взять · следующий этап · ↩️ отказаться · 🚫 удалить.",
             embed=order_embed(o), view=order_view(o),
             allowed_mentions=discord.AllowedMentions(users=True, roles=True))
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_card:{o['id']}", str(card.id)))
