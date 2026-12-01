@@ -825,15 +825,28 @@ def history_embed(wh: dict) -> discord.Embed:
 
 # ---------- создание склада ----------
 
-class WarehouseForm(discord.ui.Modal, title="Новый склад · шаг 1 из 3"):
+class WarehouseForm(discord.ui.Modal, title="Новый склад · шаг 1 из 2"):
     name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
     region = discord.ui.TextInput(label="Гекс", placeholder="Например: Deadlands", max_length=60)
     coords = discord.ui.TextInput(
         label="Регион", placeholder="Например: Abandoned Ward", max_length=60, required=False
     )
+    password = discord.ui.TextInput(label="Пароль склада", max_length=64)
+    created_ago = discord.ui.TextInput(
+        label="Создан в игре примерно … часов назад",
+        placeholder="Пусто или 0 — только что. Например: 5 или 1,5", max_length=10, required=False,
+    )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        hours = parse_hours_ago(self.created_ago.value)
+        if hours is None:
+            await interaction.response.send_message(
+                "Не понял, сколько часов назад создан склад. Нажмите «Добавить склад» ещё раз и напишите число, "
+                "например 5 или 1,5.", ephemeral=True)
+            return
         draft = {
+            "password": self.password.value.strip(),
+            "game_created_at": int(time.time() - hours * 3600),
             "name": self.name.value.strip(),
             "region": self.region.value.strip(),
             "coords": self.coords.value.strip(),
@@ -857,9 +870,9 @@ class CreateView(discord.ui.View):
 
     def summary(self) -> str:
         return (
-            f"**Шаг 2 из 3.** Склад «{self.draft['name']}» ({self.draft['region']})\n"
+            f"**Шаг 2 из 2.** Склад «{self.draft['name']}» ({self.draft['region']})\n"
             f"Владелец: <@{self.draft['owner_id']}> · Категория: {CATEGORIES[self.draft['category']]}\n\n"
-            "При необходимости выберите другого владельца и категорию, затем нажмите «Задать пароль»."
+            "При необходимости выберите другого владельца и категорию, затем нажмите «Сохранить»."
         )
 
     @discord.ui.select(cls=discord.ui.UserSelect, placeholder="Владелец (по умолчанию — вы)", row=0)
@@ -872,9 +885,9 @@ class CreateView(discord.ui.View):
         self.draft["category"] = select.values[0]
         await interaction.response.edit_message(content=self.summary(), view=self)
 
-    @discord.ui.button(label="Задать пароль и сохранить", emoji="🔑", style=discord.ButtonStyle.success, row=2)
+    @discord.ui.button(label="Сохранить", emoji="✅", style=discord.ButtonStyle.success, row=2)
     async def finish(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.send_modal(PasswordModal(create_view=self))
+        await save_new_warehouse(interaction, self)
 
 
 def parse_hours_ago(text: str) -> Optional[float]:
@@ -893,7 +906,7 @@ class PasswordModal(discord.ui.Modal):
     password = discord.ui.TextInput(label="Пароль склада", max_length=64)
     created_ago = discord.ui.TextInput(
         label="Создан в игре примерно … часов назад",
-        placeholder="Пусто — только что. Например: 5 или 1,5",
+        placeholder="Пусто или 0 — только что. Например: 5 или 1,5",
         max_length=10,
         required=False,
     )
@@ -913,64 +926,63 @@ class PasswordModal(discord.ui.Modal):
 
     async def _create(self, interaction: discord.Interaction) -> None:
         view = self.create_view
-        if view.done:
-            await interaction.response.send_message("Этот склад уже сохранён.", ephemeral=True)
-            return
-        user = interaction.user
-        if not has(user, "create"):
-            await deny(interaction)
-            return
-        hours = parse_hours_ago(self.created_ago.value)
-        if hours is None:
-            await interaction.response.send_message(
-                "Не понял, сколько часов назад создан склад. Напишите число, например 5 или 1,5, "
-                "и снова нажмите «Задать пароль и сохранить».",
-                ephemeral=True,
-            )
-            return
-        draft = dict(
-            view.draft,
-            password=self.password.value.strip(),
-            game_created_at=int(time.time() - hours * 3600),
-        )
-        if draft["category"] not in allowed_categories(user):
-            draft["category"] = "general"
-
-        view.done = True
-        view.stop()
-        await interaction.response.edit_message(content="⏳ Сохраняю склад…", view=None)
-
-        wid = db.create(draft, created_by=user.id)
-        wh = db.get(wid)
-        await audit(
-            interaction.client, user, wh, "create",
-            f"{CATEGORIES[wh['category']]}, {wh['region']}" + (f" / {wh['coords']}" if wh["coords"] else "")
-            + f", создан в игре <t:{wh['game_created_at']}:f>",
-        )
-        error = await publish_card(interaction.client, wid)
-        wh = db.get(wid)
-        text = f"✅ Склад №{wid} «{wh['name']}» зарегистрирован" + (
-            " — он виден только вам и высшему командованию." if wh["category"] == "personal"
-            else " — у него своя ветка в канале.")
-        if thread_id(wid):
-            text += f"\nВетка склада: <#{thread_id(wid)}>"
-        if error:
-            text += f"\n{error}"
-        await interaction.edit_original_response(content=text)
+        view.draft["password"] = self.password.value.strip()
+        hours = parse_hours_ago(self.created_ago.value) or 0
+        view.draft["game_created_at"] = int(time.time() - hours * 3600)
+        await save_new_warehouse(interaction, view)
 
     async def _change(self, interaction: discord.Interaction) -> None:
-        wh = db.get(self.wid)
-        if wh is None:
-            await deny(interaction, "Склад не найден.")
-            return
-        if not can(interaction.user, wh, "set_password"):
-            await deny(interaction)
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        db.update(wh["id"], password=self.password.value.strip())
-        await audit(interaction.client, interaction.user, wh, "password_change")
-        error = await publish_card(interaction.client, wh["id"])
-        await interaction.followup.send(error or "✅ Пароль изменён.", ephemeral=True)
+        await change_password(self, interaction)
+
+
+async def save_new_warehouse(interaction: discord.Interaction, view: "CreateView") -> None:
+    if view.done:
+        await interaction.response.send_message("Этот склад уже сохранён.", ephemeral=True)
+        return
+    user = interaction.user
+    if not has(user, "create"):
+        await deny(interaction)
+        return
+    draft = dict(view.draft)
+    if draft["category"] not in allowed_categories(user):
+        draft["category"] = "general"
+
+    view.done = True
+    view.stop()
+    await interaction.response.edit_message(content="⏳ Сохраняю склад…", view=None)
+
+    wid = db.create(draft, created_by=user.id)
+    wh = db.get(wid)
+    await audit(
+        interaction.client, user, wh, "create",
+        f"{CATEGORIES[wh['category']]}, {wh['region']}" + (f" / {wh['coords']}" if wh["coords"] else "")
+        + f", создан в игре <t:{wh['game_created_at']}:f>",
+    )
+    error = await publish_card(interaction.client, wid)
+    wh = db.get(wid)
+    text = f"✅ Склад №{wid} «{wh['name']}» зарегистрирован" + (
+        " — он виден только вам и высшему командованию." if wh["category"] == "personal"
+        else " — у него своя ветка в канале.")
+    if thread_id(wid):
+        text += f"\nВетка склада: <#{thread_id(wid)}>"
+    if error:
+        text += f"\n{error}"
+    await interaction.edit_original_response(content=text)
+
+
+async def change_password(self, interaction: discord.Interaction) -> None:
+    wh = db.get(self.wid)
+    if wh is None:
+        await deny(interaction, "Склад не найден.")
+        return
+    if not can(interaction.user, wh, "set_password"):
+        await deny(interaction)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    db.update(wh["id"], password=self.password.value.strip())
+    await audit(interaction.client, interaction.user, wh, "password_change")
+    error = await publish_card(interaction.client, wh["id"])
+    await interaction.followup.send(error or "✅ Пароль изменён.", ephemeral=True)
 
 
 # ---------- изменение склада ----------
