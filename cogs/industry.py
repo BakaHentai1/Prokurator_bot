@@ -181,7 +181,9 @@ db: Optional[DB] = None
 # ---------- права ----------
 
 def is_officer(member: discord.abc.User) -> bool:
-    return is_admin(member) or has_any(member, officer_roles() | ({config.PRINCEPS_ROLE_ID} - {0}))
+    from cogs.prefecture import is_prefect
+    return (is_admin(member) or has_any(member, officer_roles() | ({config.PRINCEPS_ROLE_ID} - {0}))
+            or is_prefect(member))
 
 
 def is_worker(member: discord.abc.User) -> bool:
