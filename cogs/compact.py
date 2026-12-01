@@ -88,11 +88,11 @@ def prefecture_panel() -> type[MenuPanel]:
         old_cls = PrefecturePanel
         menu_id = "pref:menu"
         placeholder = "🏭 Префектура…"
-        button = ("Поставил в MPF", "🏗️", "mpf_add", "pref:mpf2")
+        button = ("Новый заказ", "➕", "new", "pref:new2")
         options = [
             ("Открытые заказы", "📋", "open_list"),
             ("Мои заказы", "🙋", "mine"),
-            ("Новый заказ (офицеры)", "➕", "new"),
+            ("Поставил в MPF", "🏗️", "mpf_add"),
             ("Сбор на добычу (офицеры)", "⛏️", "gathering"),
             ("Ресурсы", "📦", "resources"),
         ]
@@ -104,6 +104,16 @@ class Compact(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
+    # старая главная кнопка Префектуры на неопубликованных заново панелях
+    try:
+        from cogs.prefecture import PrefecturePanel
+        old = discord.ui.View(timeout=None)
+        btn = discord.ui.Button(label="Поставил в MPF", custom_id="pref:mpf2")
+        btn.callback = _call(PrefecturePanel, "mpf_add")
+        old.add_item(btn)
+        bot.add_view(old)
+    except Exception:
+        pass
     for factory in (consulate_panel, senate_panel, prefecture_panel):
         try:
             bot.add_view(factory()())

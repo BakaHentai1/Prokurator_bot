@@ -1299,14 +1299,14 @@ def sort_key(w: dict) -> tuple:
 
 
 PANEL_ACTIONS = [
-    ("refresh", "Обновил склад", "♻️"),
     ("pw", "Пароль склада", "🔑"),
     ("open", "Открыть склад (изменить, статус, журнал)", "📂"),
     ("screen", "Прикрепить скриншот", "📷"),
-    ("delete", "Удалить склад", "🗑️"),
     ("mine", "Мои склады", "👤"),
     ("reset", "Сброс складов (Принцепс)", "⚠️"),
 ]
+ACTION_LABELS = dict([(v, l) for v, l, e in PANEL_ACTIONS] + [("refresh", "Обновил склад"),
+                                                              ("delete", "Удалить склад")])
 
 
 def picker_items(member: discord.abc.User, action: str) -> list[dict]:
@@ -1378,7 +1378,23 @@ class PanelView(discord.ui.View):
             return
         await interaction.response.send_modal(WarehouseForm())
 
-    @discord.ui.select(placeholder="⋯ Ещё", custom_id="whp:menu", options=[
+    @discord.ui.button(label="Обновил", emoji="♻️", style=discord.ButtonStyle.primary, custom_id="whp:refresh")
+    async def refresh_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.pick(interaction, "refresh")
+
+    @discord.ui.button(label="Удалить", emoji="🗑️", style=discord.ButtonStyle.danger, custom_id="whp:delete")
+    async def delete_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.pick(interaction, "delete")
+
+    async def pick(self, interaction: discord.Interaction, action: str) -> None:
+        items = picker_items(interaction.user, action)
+        if not items:
+            await deny(interaction, "Нет складов, с которыми вы можете это сделать.")
+            return
+        await interaction.response.send_message(f"**{ACTION_LABELS[action]}** — выберите склад:",
+                                                view=PickerView(action, items), ephemeral=True)
+
+    @discord.ui.select(placeholder="⋯ Ещё", custom_id="whp:menu", row=1, options=[
         discord.SelectOption(label=label, value=value, emoji=emoji) for value, label, emoji in PANEL_ACTIONS
     ])
     async def menu(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
@@ -1393,13 +1409,7 @@ class PanelView(discord.ui.View):
                 return
             await interaction.response.send_modal(WarResetModal())
         else:
-            items = picker_items(interaction.user, choice)
-            if not items:
-                await deny(interaction, "Нет складов, с которыми вы можете это сделать.")
-                return
-            label = next(l for v, l, e in PANEL_ACTIONS if v == choice)
-            await interaction.response.send_message(f"**{label}** — выберите склад:",
-                                                    view=PickerView(choice, items), ephemeral=True)
+            await self.pick(interaction, choice)
 
     async def list_all(self, interaction: discord.Interaction) -> None:
         if not has(interaction.user, "search"):
@@ -1565,7 +1575,7 @@ def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ СЕКРЕТАРИУМ",
         description="Учёт складов Легиона — список ниже.\n"
-                    "Обновили склад в игре — «⋯ Ещё» → ♻️ «Обновил склад». Пароли приходят только в личку.\n"
+                    "Обновили склад в игре — жмите ♻️ «Обновил». Пароль — «⋯ Ещё» → 🔑, приходит только в личку.\n"
                     "Личные склады видят только их владельцы и высшее командование.",
         color=discord.Color.dark_red(),
     )
