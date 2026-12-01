@@ -328,10 +328,11 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
                 await dm(interaction.client, o["author_id"], f"🚚 Ваш заказ №{oid} {what}. {order_link(o)}")
 
     o = db.get(oid)
+    schedule_orders_list(interaction.client)
+    await interaction.response.edit_message(embed=order_embed(o), view=order_view(o))
+    await refresh_order_card(interaction.client, o, skip_message_id=getattr(interaction.message, "id", None))
     if o["status"] in ("delivered", "cancelled"):
         await close_order_thread(interaction.client, oid, o["status"])
-    schedule_orders_list(interaction.client)
-    await interaction.response.edit_message(content=None, embed=order_embed(o), view=order_view(o))
 
 
 # ---------- приватная ветка заказа ----------
@@ -345,20 +346,9 @@ def order_thread_id(oid: int) -> Optional[int]:
     return int(row[0]) if row else None
 
 
-async def order_thread(client: discord.Client, o: dict, taker: discord.abc.User) -> None:
-    """Приватная ветка для заказа: заказчик, исполнители, Принцепс, Консулы, Префект."""
-    tid = order_thread_id(o["id"])
-    thread = client.get_channel(tid) if tid else None
-    if thread is not None:  # ветка уже есть — добавить нового исполнителя
-        try:
-            if thread.archived:
-                await thread.edit(archived=False)
-            await thread.add_user(taker)
-            await thread.send(f"🙋 {taker.mention} тоже взял заказ.", allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            pass
-        return
-    channel = client.get_channel(o["channel_id"]) or client.get_channel(prefecture_channel_id() or 0)
+async def create_order_thread(client: discord.Client, o: dict, channel) -> None:
+    """Сразу после создания заказа: приватная ветка с карточкой и кнопками.
+    В ветке — заказчик, Принцепс, Консулы, Префект; исполнители добавляются, когда берут заказ."""
     if channel is None or not hasattr(channel, "create_thread"):
         return
     first = o["items"].splitlines()[0]
@@ -371,15 +361,49 @@ async def order_thread(client: discord.Client, o: dict, taker: discord.abc.User)
         return
     db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_thread:{o['id']}", str(thread.id)))
     db.conn.commit()
-    roles = senior_role_ids()
     guild = channel.guild
     prefect = [r.id for r in guild.roles if "префект" in r.name.casefold()] if guild else []
-    mentions = " ".join(f"<@&{r}>" for r in roles + prefect)
-    text = (f"📦 **Заказ №{o['id']}**\n{o['items'][:1500]}\n➡️ {destination_text(o)}\n\n"
-            f"Заказчик: <@{o['author_id']}> · Исполнитель: {taker.mention}\n"
-            f"Здесь обсуждаем заказ. Ветку видят только участники и старшие офицеры.\n{mentions}")
+    mentions = " ".join(f"<@&{r}>" for r in senior_role_ids() + prefect)
     try:
-        await thread.send(text[:2000], allowed_mentions=discord.AllowedMentions(users=True, roles=True))
+        card = await thread.send(
+            content=f"<@{o['author_id']}> {mentions}\nЗдесь обсуждаем заказ. Кнопки ниже — взять, этап, отказ, удалить.",
+            embed=order_embed(o), view=order_view(o),
+            allowed_mentions=discord.AllowedMentions(users=True, roles=True))
+        db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_card:{o['id']}", str(card.id)))
+        db.conn.commit()
+    except discord.HTTPException:
+        pass
+
+
+async def order_thread(client: discord.Client, o: dict, taker: discord.abc.User) -> None:
+    """Исполнитель взял заказ — добавить его в ветку."""
+    tid = order_thread_id(o["id"])
+    thread = client.get_channel(tid) if tid else None
+    if thread is None:
+        channel = client.get_channel(prefecture_channel_id() or 0)
+        await create_order_thread(client, o, channel)  # старый заказ без ветки
+        tid = order_thread_id(o["id"])
+        thread = client.get_channel(tid) if tid else None
+        if thread is None:
+            return
+    try:
+        if thread.archived:
+            await thread.edit(archived=False)
+        await thread.add_user(taker)
+        await thread.send(f"🙋 {taker.mention} взял заказ.", allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException:
+        pass
+
+
+async def refresh_order_card(client: discord.Client, o: dict, skip_message_id: Optional[int] = None) -> None:
+    """Обновить карточку заказа в его ветке."""
+    tid = order_thread_id(o["id"])
+    row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (f"order_card:{o['id']}",)).fetchone()
+    thread = client.get_channel(tid) if tid else None
+    if thread is None or not row or int(row[0]) == skip_message_id:
+        return
+    try:
+        await thread.get_partial_message(int(row[0])).edit(embed=order_embed(o), view=order_view(o))
     except discord.HTTPException:
         pass
 
@@ -509,8 +533,11 @@ class OrderSetupView(discord.ui.View):
                     allowed_mentions=discord.AllowedMentions(roles=True)), 6 * 3600)
             except discord.HTTPException:
                 pass
+        await create_order_thread(interaction.client, o, interaction.channel)
         schedule_orders_list(interaction.client)
-        await interaction.edit_original_response(content=f"✅ Заказ №{oid} добавлен в список заказов.")
+        tid = order_thread_id(oid)
+        link = f" Ветка заказа: <#{tid}>" if tid else ""
+        await interaction.edit_original_response(content=f"✅ Заказ №{oid} добавлен в список заказов.{link}")
         log.info("Заказ %s создан (%s)", oid, interaction.user)
 
 
@@ -557,7 +584,8 @@ def orders_embeds() -> list[discord.Embed]:
         tid = order_thread_id(o["id"])
         chat = f" · [💬 ветка](https://discord.com/channels/{config.GUILD_ID}/{tid})" if tid else ""
         blocks.append(f"{PRIORITIES[o['priority']].split()[0]} **№{o['id']}** {first}\n"
-                      f"└ {STATUSES[o['status']][0]} · ➡️ {destination_text(o)[:60]} · 🙋 {takers}{when}{chat}")
+                      f"└ {STATUSES[o['status']][0]} · ➡️ {destination_text(o)[:60]} · 📝 <@{o['author_id']}> · "
+                      f"🙋 {takers}{when}{chat}")
     embeds, chunk = [], ""
     for b in blocks:
         if len(chunk) + len(b) + 2 > 3900:

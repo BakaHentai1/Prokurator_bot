@@ -100,7 +100,6 @@ def prefecture_panel() -> type[MenuPanel]:
             ("Список заказов", "📋", "open_orders", "pref:list2"),
         ]
         options = [
-            ("Мои заказы", "👤", "mine"),
             ("Сбор на добычу (офицеры)", "⛏️", "gathering"),
         ]
     return PrefectureMenu
