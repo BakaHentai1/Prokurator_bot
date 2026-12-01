@@ -571,15 +571,7 @@ def thread_roles(wh: dict) -> set[int]:
 
 
 async def _add_people(thread, wh: dict, mark: str) -> None:
-    roles = thread_roles(wh)
-    guild = thread.guild
-    people = {wh["owner_id"]}
-    if guild is not None:
-        people |= {m.id for m in guild.members if not m.bot and (
-            any(r.id in roles for r in m.roles)
-            or (wh["category"] != "personal" and any("префект" in r.name.casefold() for r in m.roles)))}
-        if guild.owner_id:
-            people.add(guild.owner_id)
+    people = {wh["owner_id"]}  # личный склад: в ветку — только владелец
     for uid in people:
         try:
             await thread.add_user(discord.Object(id=uid))
@@ -681,7 +673,7 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
         intro = f"<@{wh['owner_id']}>"
         roles_ping = False
         if private:
-            intro += "\n🔒 Личный склад — ветку видят владелец и командование."
+            intro += "\n🔒 Личный склад — ветку видит только владелец."
         elif wh["category"] == "vehicle":  # техника в Префектуре — без пингов, владельца добавляем тихо
             intro = f"🚜 Техника · владелец <@{wh['owner_id']}>"
             try:
