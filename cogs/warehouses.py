@@ -473,25 +473,151 @@ def target_channel_id(wh: dict) -> int:
 
 
 def jump_url(wh: dict) -> Optional[str]:
+    try:
+        tid = thread_id(wh["id"])
+    except Exception:
+        tid = None
+    if tid:
+        return f"https://discord.com/channels/{config.GUILD_ID}/{tid}"
     if wh.get("channel_id") and wh.get("message_id"):
         return f"https://discord.com/channels/{config.GUILD_ID}/{wh['channel_id']}/{wh['message_id']}"
     return None
 
 
+# ---------- ветка склада: своя ветка с карточкой и кнопками ----------
+
+def _meta_get(key: str) -> Optional[str]:
+    row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def _meta_set(key: str, value: Optional[str]) -> None:
+    if value is None:
+        db.conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+    else:
+        db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
+    db.conn.commit()
+
+
+def thread_id(wid: int) -> Optional[int]:
+    v = _meta_get(f"wh_thread:{wid}")
+    return int(v) if v else None
+
+
+def thread_name(wh: dict) -> str:
+    lock = "🔒 " if wh["category"] == "personal" else ""
+    return f"{lock}📦 №{wh['id']} · {wh['name']} — {wh['region']}"[:100]
+
+
+async def _get_thread(client: discord.Client, tid: Optional[int]):
+    if not tid:
+        return None
+    thread = client.get_channel(tid)
+    if thread is None:
+        try:
+            thread = await client.fetch_channel(tid)
+        except discord.HTTPException:
+            return None
+    return thread
+
+
+async def _drop_system_message(channel) -> None:
+    """Убрать из канала служебное «бот начал ветку»."""
+    try:
+        async for m in channel.history(limit=5):
+            if m.type == discord.MessageType.thread_created and m.author.id == channel.guild.me.id:
+                await m.delete()
+    except (discord.HTTPException, AttributeError):
+        pass
+
+
+async def delete_thread(client: discord.Client, wid: int) -> None:
+    thread = await _get_thread(client, thread_id(wid))
+    if thread is not None:
+        try:
+            await thread.delete()
+        except discord.HTTPException:
+            pass
+    _meta_set(f"wh_thread:{wid}", None)
+    _meta_set(f"wh_card:{wid}", None)
+
+
 async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
-    """Раньше — карточка склада в канале. Теперь карточек нет: убираем старую (если была)
-    и обновляем общий список складов под панелью."""
+    """Карточка склада живёт в его ветке (личные — в закрытой ветке владельца и командования).
+    Обновляет карточку, при необходимости создаёт ветку; обновляет общий список."""
     wh = db.get(wid)
-    if wh and wh["message_id"]:
-        channel = client.get_channel(wh["channel_id"]) if wh["channel_id"] else None
-        if channel is not None:
+    if wh is None:
+        return None
+    if wh["message_id"]:  # старая карточка в канале — убрать
+        old = client.get_channel(wh["channel_id"]) if wh["channel_id"] else None
+        if old is not None:
             try:
-                await channel.get_partial_message(wh["message_id"]).delete()
+                await old.get_partial_message(wh["message_id"]).delete()
             except discord.HTTPException:
                 pass
         db.update(wid, touch=False, message_id=None)
     schedule_list(client)
-    return None
+
+    private = wh["category"] == "personal"
+    target = client.get_channel(target_channel_id(wh))
+    thread = await _get_thread(client, thread_id(wid))
+    if thread is not None and (thread.parent_id != target_channel_id(wh)
+                               or (thread.type == discord.ChannelType.private_thread) != private):
+        await delete_thread(client, wid)  # сменилась категория — ветка нужна другая
+        thread = None
+
+    if wh["status"] == "closed":
+        if thread is not None:
+            try:
+                await thread.edit(archived=True, locked=True)
+            except discord.HTTPException:
+                pass
+        return None
+
+    embed, view = card_embed(wh), card_view(wh)
+    try:
+        if thread is not None:
+            if thread.archived or thread.locked:
+                await thread.edit(archived=False, locked=False)
+            if thread.name != thread_name(wh):
+                await thread.edit(name=thread_name(wh))
+            card = _meta_get(f"wh_card:{wid}")
+            if card:
+                try:
+                    await thread.get_partial_message(int(card)).edit(embed=embed, view=view)
+                    return None
+                except discord.NotFound:
+                    pass
+            msg = await thread.send(embed=embed, view=view)
+            _meta_set(f"wh_card:{wid}", str(msg.id))
+            return None
+
+        if target is None:
+            return "⚠️ Канал для складов не найден — проверьте настройки бота."
+        if private:
+            thread = await target.create_thread(name=thread_name(wh), auto_archive_duration=10080,
+                                                type=discord.ChannelType.private_thread, invitable=False,
+                                                reason=f"Склад №{wid}")
+        else:
+            thread = await target.create_thread(name=thread_name(wh), auto_archive_duration=10080,
+                                                type=discord.ChannelType.public_thread, reason=f"Склад №{wid}")
+        _meta_set(f"wh_thread:{wid}", str(thread.id))
+        if not private:
+            await _drop_system_message(target)
+        intro = f"<@{wh['owner_id']}>"
+        if private:
+            roles = [r for r in (config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID) if r]
+            intro += " " + " ".join(f"<@&{r}>" for r in roles) + "\n🔒 Личный склад — ветку видят владелец и командование."
+        msg = await thread.send(content=intro, embed=embed, view=view,
+                                allowed_mentions=discord.AllowedMentions(users=True, roles=private))
+        _meta_set(f"wh_card:{wid}", str(msg.id))
+        shot = screen_path(wid)
+        if shot:
+            await thread.send(file=discord.File(shot, filename=f"screen{shot.suffix}"))
+        return None
+    except discord.HTTPException as e:
+        log.error("Ветка склада %s: %s", wid, e)
+        return f"⚠️ Данные сохранены, но ветку склада обновить не удалось ({e.text or e}). Нужны права на ветки."
 
 
 # ---------- общий список складов (одно сообщение под панелью) ----------
@@ -542,7 +668,10 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
         if w["category"] not in ("general", "personal"):
             mark += CATEGORIES[w["category"]].split()[0]
         shot = " 📷" if screen_path(w["id"]) else ""
-        blocks.append(f"{mark} №{w['id']} **{w['name']}**{shot}{place} · <@{w['owner_id']}> · {left_text(w)}")
+        name = f"**{w['name']}**"
+        if thread_id(w["id"]):
+            name = f"[**{w['name']}**](https://discord.com/channels/{config.GUILD_ID}/{thread_id(w['id'])})"
+        blocks.append(f"{mark} №{w['id']} {name}{shot}{place} · <@{w['owner_id']}> · {left_text(w)}")
     embeds, chunk = [], ""
     for line in blocks:
         if len(chunk) + len(line) + 1 > 3900:
@@ -763,6 +892,8 @@ class PasswordModal(discord.ui.Modal):
         text = f"✅ Склад №{wid} «{wh['name']}» зарегистрирован" + (
             " — он виден только вам и высшему командованию." if wh["category"] == "personal"
             else " и появится в списке под панелью.")
+        if thread_id(wid):
+            text += f"\nВетка склада: <#{thread_id(wid)}>"
         if error:
             text += f"\n{error}"
         await interaction.edit_original_response(content=text)
@@ -1091,6 +1222,14 @@ async def save_screen(client: discord.Client, user: discord.abc.User, wh: dict,
         old.unlink()
     (SCREENS / f"{wh['id']}{ext}").write_bytes(data)
     await audit(client, user, wh, "screen")
+    thread = await _get_thread(client, thread_id(wh["id"]))
+    if thread is not None:
+        try:
+            await thread.send(f"📷 Скриншот склада от {user.mention}:",
+                              file=discord.File(SCREENS / f"{wh['id']}{ext}", filename=f"screen{ext}"),
+                              allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
     schedule_list(client)
     return None
 
@@ -1216,6 +1355,7 @@ async def delete_warehouse(client: discord.Client, user: discord.abc.User, wh: d
                 await channel.get_partial_message(wh["message_id"]).delete()
             except discord.HTTPException:
                 pass
+    await delete_thread(client, wh["id"])
     db.conn.execute("DELETE FROM reminder_msgs WHERE warehouse_id = ?", (wh["id"],))
     db.conn.execute("DELETE FROM warehouses WHERE id = ?", (wh["id"],))
     db.conn.commit()
@@ -1260,9 +1400,15 @@ async def send_reminder(client: discord.Client, wh: dict, stage: int) -> None:
             text = (f"⏰ Обновите свой личный склад №{wh['id']} — удалится <t:{expires}:R>. "
                     "(Откройте личные сообщения от бота — напоминания будут приходить туда.)")
 
-    channel = client.get_channel(config.SECRETARIUM_CHANNEL_ID) or await client.fetch_channel(
-        config.SECRETARIUM_CHANNEL_ID
-    )
+    channel = await _get_thread(client, thread_id(wh["id"]))
+    if channel is not None and (channel.archived or channel.locked):
+        try:
+            await channel.edit(archived=False, locked=False)
+        except discord.HTTPException:
+            pass
+    if channel is None:
+        channel = client.get_channel(config.SECRETARIUM_CHANNEL_ID) or await client.fetch_channel(
+            config.SECRETARIUM_CHANNEL_ID)
     msg = await channel.send(
         f"<@{wh['owner_id']}> {text}",
         view=view,
@@ -1646,6 +1792,12 @@ class Warehouses(commands.Cog):
                             pass
                         await asyncio.sleep(0.7)
                     db.update(wh["id"], touch=False, message_id=None)
+        if not _meta_get("threads_v1"):
+            _meta_set("threads_v1", "1")
+            for wh in db.all():
+                if wh["status"] != "closed" and not thread_id(wh["id"]):
+                    await publish_card(self.bot, wh["id"])
+                    await asyncio.sleep(1.5)
         channel = self.bot.get_channel(config.SECRETARIUM_CHANNEL_ID)
         if channel is not None:
             try:
