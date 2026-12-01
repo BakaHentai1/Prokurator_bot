@@ -715,6 +715,66 @@ class OrderPickView(discord.ui.View):
         await on_order_button(interaction, oid, act)
 
 
+class OrdersResetModal(discord.ui.Modal, title="⚠️ Сброс заказов"):
+    confirm = discord.ui.TextInput(label="Для подтверждения напишите: СБРОС", max_length=10)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        from cogs.warehouses import can_reset
+        if not can_reset(interaction.user):
+            await no_rights(interaction)
+            return
+        if self.confirm.value.strip().upper() != "СБРОС":
+            await interaction.response.send_message("Сброс отменён: подтверждение не совпало.", ephemeral=True)
+            return
+        await interaction.response.send_message("⏳ Сбрасываю заказы…", ephemeral=True)
+        text = await reset_orders(interaction.client, interaction.user)
+        await interaction.edit_original_response(content=text)
+
+
+async def reset_orders(client: discord.Client, user: discord.abc.User) -> str:
+    """Закрыть все открытые заказы и удалить их ветки (перед этим — резервная копия)."""
+    note = ""
+    try:
+        from cogs.backup import send_backup
+        if config.AUDIT_CHANNEL_ID:
+            result = await send_backup(client, f"перед сбросом заказов ({user})")
+            note = "💾 резервная копия — в «Инвентариуме»" if result.startswith("✅") else f"⚠️ {result}"
+    except Exception as e:
+        log.error("Копия перед сбросом заказов: %s", e)
+        note = "⚠️ резервную копию сделать не удалось"
+    closed = 0
+    for o in db.open_orders():
+        db.set(o["id"], status="cancelled")
+        db.log(o["id"], user.id, "cancelled")
+        closed += 1
+    threads = 0
+    for (key, value) in db.conn.execute("SELECT key, value FROM meta WHERE key LIKE 'order_thread:%'").fetchall():
+        thread = client.get_channel(int(value))
+        if thread is None:
+            try:
+                thread = await client.fetch_channel(int(value))
+            except discord.HTTPException:
+                thread = None
+        if thread is not None:
+            try:
+                await thread.delete()
+                threads += 1
+            except discord.HTTPException:
+                pass
+            await asyncio.sleep(0.5)
+        oid = key.split(":", 1)[1]
+        db.conn.execute("DELETE FROM meta WHERE key IN (?, ?)", (key, f"order_card:{oid}"))
+    db.conn.commit()
+    schedule_orders_list(client)
+    try:
+        from cogs.consulate import archive
+        await archive(client, f"⚠️ <t:{int(time.time())}:f> · {user.mention} выполнил **сброс заказов**: "
+                              f"закрыто — {closed}, веток удалено — {threads}.")
+    except Exception:
+        pass
+    return f"✅ Заказы сброшены: закрыто — **{closed}**, веток удалено — **{threads}**." + (f"\n{note}" if note else "")
+
+
 async def join_order_threads(interaction: discord.Interaction, oids: list[int]) -> None:
     await interaction.response.defer(ephemeral=True, thinking=True)
     done = []
@@ -984,6 +1044,13 @@ async def mpf_tick(client: discord.Client) -> None:
 class PrefecturePanel(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
+
+    async def reset_orders(self, interaction: discord.Interaction) -> None:
+        from cogs.warehouses import can_reset
+        if not can_reset(interaction.user):
+            await no_rights(interaction, "⛔ Сброс заказов доступен только Принцепсу.")
+            return
+        await interaction.response.send_modal(OrdersResetModal())
 
     async def join_orders(self, interaction: discord.Interaction) -> None:
         await ask_order(interaction, "join")

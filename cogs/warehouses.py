@@ -43,7 +43,7 @@ STATUSES = {
     "moved": ("🔵 Перемещён", discord.Color.blue()),
     "closed": ("⚫ Закрыт", discord.Color.dark_grey()),
 }
-CATEGORIES = {"general": "📦 Общий", "officer": "🎖️ Офицерский", "personal": "👤 Личный"}
+CATEGORIES = {"general": "📦 Общий", "officer": "🎖️ Офицерский", "personal": "👤 Личный", "vehicle": "🚜 Техника"}
 
 # Права, которые можно выдавать ролям
 ACTIONS = {
@@ -320,7 +320,7 @@ def allowed_categories(member: discord.abc.User, wh: Optional[dict] = None) -> l
     personal_ok = wh is None or is_owner(member, wh) or is_admin(member)
     if wh is not None and wh["category"] == "personal" and not personal_ok:
         return []  # личный склад может перевести только владелец
-    result = ["general"]
+    result = ["general", "vehicle"]
     if has(member, "officer"):
         result.append("officer")
     if personal_ok:
@@ -392,7 +392,9 @@ def card_embed(wh: dict) -> discord.Embed:
     status, color = STATUSES.get(wh["status"], STATUSES["active"])
     place = wh["region"] + (f" / {wh['coords']}" if wh["coords"] else "")
     closed = wh["status"] == "closed"
-    lines = [f"📦 **Название:** {wh['name']}", f"📍 **Гекс / регион:** {place}"]
+    veh = wh["category"] == "vehicle"
+    lines = [f"🚜 **Техника:** {wh['name']}" if veh else f"📦 **Название:** {wh['name']}",
+             f"📍 **Гекс / регион:** {place}"]
     if not closed and wh["password"]:
         lines.append(f"🔑 **Пароль:** ||{wh['password']}||")
     lines.append(f"👤 **Владелец:** <@{wh['owner_id']}>")
@@ -402,7 +404,7 @@ def card_embed(wh: dict) -> discord.Embed:
     if not closed:
         expires = expires_at(wh)
         lines.append(f"⚠️ **Срок истёк** <t:{expires}:R>" if expires <= time.time()
-                     else f"⏳ **Удалится:** <t:{expires}:R>")
+                     else f"⏳ **{'Доступ истечёт' if veh else 'Удалится'}:** <t:{expires}:R>")
     if wh["purpose"]:
         lines.append(f"🎯 {wh['purpose']}")
     if wh["comment"]:
@@ -829,25 +831,33 @@ def split_place(text: str) -> tuple[str, str]:
     return text.strip(), ""
 
 
-class WarehouseForm(discord.ui.Modal, title="Новый склад"):
+class WarehouseForm(discord.ui.Modal):
     """Всё в одном окне: название, место, пароль, возраст, категория. Владелец — создатель
     (сменить можно потом в ветке склада)."""
 
-    def __init__(self, member: Optional[discord.abc.User] = None) -> None:
-        super().__init__()
-        self.name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
+    def __init__(self, member: Optional[discord.abc.User] = None, vehicle: bool = False) -> None:
+        super().__init__(title="Новая техника" if vehicle else "Новый склад")
+        self.vehicle = vehicle
+        if vehicle:
+            self.name = discord.ui.TextInput(label="Что за техника", max_length=80,
+                                             placeholder="Например: Суперфтанк, эсминец, линкор")
+        else:
+            self.name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
         self.place = discord.ui.TextInput(label="Гекс / регион", max_length=120,
                                           placeholder="Например: Deadlands / Abandoned Ward (регион можно не писать)")
-        self.password = discord.ui.TextInput(label="Пароль склада", max_length=64)
+        self.password = discord.ui.TextInput(label="Пароль" + (" (если есть)" if vehicle else " склада"),
+                                             max_length=64, required=not vehicle)
         self.created_ago = discord.ui.TextInput(
-            label="Создан в игре примерно … часов назад",
+            label="Доступ обновлён … часов назад" if vehicle else "Создан в игре примерно … часов назад",
             placeholder="Пусто или 0 — только что. Например: 5 или 1,5", max_length=10, required=False)
-        cats = allowed_categories(member) if member is not None else ["general"]
-        self.category = discord.ui.Select(options=[
-            discord.SelectOption(label=CATEGORIES[k], value=k, default=k == "general") for k in cats])
         for item in (self.name, self.place, self.password, self.created_ago):
             self.add_item(item)
-        self.add_item(discord.ui.Label(text="Категория", component=self.category))
+        self.category = None
+        if not vehicle:
+            cats = [c for c in (allowed_categories(member) if member is not None else ["general"]) if c != "vehicle"]
+            self.category = discord.ui.Select(options=[
+                discord.SelectOption(label=CATEGORIES[k], value=k, default=k == "general") for k in cats])
+            self.add_item(discord.ui.Label(text="Категория", component=self.category))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         hours = parse_hours_ago(self.created_ago.value)
@@ -866,7 +876,7 @@ class WarehouseForm(discord.ui.Modal, title="Новый склад"):
             "purpose": "",
             "comment": "",
             "owner_id": interaction.user.id,
-            "category": (self.category.values or ["general"])[0],
+            "category": "vehicle" if self.vehicle else (self.category.values or ["general"])[0],
         }
         await save_new_warehouse(interaction, _Draft(draft), from_modal=True)
 
@@ -1509,11 +1519,13 @@ async def send_reminder(client: discord.Client, wh: dict, stage: int) -> None:
     expires = expires_at(wh)
     place = wh["region"] + (f" / {wh['coords']}" if wh["coords"] else "")
     name = f"№{wh['id']} «{wh['name']}» ({place})"
+    what = "Техника" if wh["category"] == "vehicle" else "Склад"
     if stage >= 3:
-        text = f"❗ Склад {name} не обновлялся {EXPIRE_HOURS} ч — возможно, уже удалён игрой."
+        text = f"❗ {what} {name}: не обновлялся {EXPIRE_HOURS} ч — доступ, возможно, уже потерян."
     else:
         left = 12 if stage == 1 else 6
-        text = f"⏰ Склад {name} скоро удалится — <t:{expires}:R> (меньше {left} ч). Обновите его в игре и нажмите ♻️ «Обновить»."
+        text = (f"⏰ {what} {name}: доступ истечёт <t:{expires}:R> (меньше {left} ч). "
+                "Обновите в игре и нажмите ♻️ «Обновить».")
     view = discord.ui.View(timeout=None)
     view.add_item(CardButton("refresh", wh["id"], "Обновить", "♻️", discord.ButtonStyle.success))
     await clear_reminders(client, wh["id"])  # остаётся только самое свежее напоминание
@@ -1713,6 +1725,13 @@ class PanelView(discord.ui.View):
             await deny(interaction)
             return
         await interaction.response.send_modal(WarehouseForm(interaction.user))
+
+    @discord.ui.button(label="Добавить технику", emoji="🚜", style=discord.ButtonStyle.success, custom_id="whp:vehicle")
+    async def add_vehicle(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not has(interaction.user, "create"):
+            await deny(interaction)
+            return
+        await interaction.response.send_modal(WarehouseForm(interaction.user, vehicle=True))
 
     @discord.ui.button(label="Получить доступ", emoji="🔓", style=discord.ButtonStyle.primary, custom_id="whp:join")
     async def join_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -1938,7 +1957,7 @@ class WarResetChoice(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ СЕКРЕТАРИУМ",
-        description="Учёт складов Легиона: список — ниже, у каждого склада своя ветка.\n"
+        description="Учёт складов и техники Легиона (суперфтанки, эсминцы…): список — ниже, у каждого своя ветка.\n"
                     "В ветке склада — пароль, ♻️ обновить, 🗑️ удалить, ⋯ ещё — изменить.\n"
                     "Личные склады видят только их владельцы и высшее командование.",
         color=discord.Color.dark_red(),
