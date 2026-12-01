@@ -1788,14 +1788,29 @@ class WarResetChoice(discord.ui.View):
 
         # 1. Резервная копия до изменений
         backup_note = ""
+        backup_ok = False
+        before_backup = discord.utils.utcnow()
         try:
             from cogs.backup import send_backup
             if config.AUDIT_CHANNEL_ID:
-                await send_backup(client, f"перед сбросом складов ({user})")
-                backup_note = "резервная копия отправлена в «Инвентариум»"
+                result = await send_backup(client, f"перед сбросом складов ({user})")
+                backup_ok = result.startswith("✅")
+                backup_note = "резервная копия отправлена в «Инвентариум»" if backup_ok else f"⚠️ {result}"
         except Exception as e:  # копия не должна мешать сбросу, но сообщим
             log.error("Не удалось сделать копию перед сбросом: %s", e)
             backup_note = "⚠️ резервную копию сделать не удалось"
+
+        # 1б. Инвентариум: убрать старый журнал и старые копии (свежая копия остаётся).
+        #     Только если свежая копия точно отправлена.
+        if backup_ok and config.AUDIT_CHANNEL_ID:
+            inv = client.get_channel(config.AUDIT_CHANNEL_ID)
+            if inv is not None:
+                try:
+                    gone = await inv.purge(limit=5000, before=before_backup,
+                                           check=lambda m: m.author.id == client.user.id)
+                    backup_note += f"; старых записей в «Инвентариуме» удалено: {len(gone)}"
+                except discord.HTTPException as e:
+                    backup_note += f"; ⚠️ «Инвентариум» очистить не вышло ({e.text or e})"
 
         # 2. Закрываем склады
         label = f"война №{self.war}" if self.war else "новая война"
