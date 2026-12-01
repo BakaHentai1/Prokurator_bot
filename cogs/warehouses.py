@@ -347,10 +347,26 @@ async def audit(client: discord.Client, user: discord.abc.User, wh: dict, action
     text = f"📜 <t:{ts}:f> · {user.mention} — {AUDIT_LABELS.get(action, action)}: склад №{wh['id']} «{wh['name']}»"
     if details:
         text += f"\n↳ {details}"
+    text += "\n" + snapshot(db.get(wh["id"]) or wh)
     try:
         await channel.send(text[:2000], allowed_mentions=discord.AllowedMentions.none())
     except discord.HTTPException as e:
         log.error("Не удалось написать в канал журнала: %s", e)
+
+
+def snapshot(w: dict) -> str:
+    """Все данные склада одной строкой — копия в журнале «Инвентариума» (пароль под спойлером)."""
+    place = w["region"] + (f" / {w['coords']}" if w.get("coords") else "")
+    parts = [f"📦 {w['name']}", f"📍 {place}", f"👤 <@{w['owner_id']}>",
+             f"🏷️ {CATEGORIES.get(w['category'], w['category'])}",
+             STATUSES.get(w["status"], ("?",))[0]]
+    if w.get("password"):
+        parts.append(f"🔑 ||{w['password']}||")
+    if w.get("game_created_at"):
+        parts.append(f"🕓 создан <t:{w['game_created_at']}:f>")
+    if w.get("refreshed_at"):
+        parts.append(f"♻️ обновлён <t:{w['refreshed_at']}:f>")
+    return "🗂️ " + " · ".join(parts)
 
 
 def changes(old: dict, new: dict, labels: dict[str, str]) -> str:
