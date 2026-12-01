@@ -96,6 +96,7 @@ def prefecture_panel() -> type[MenuPanel]:
         placeholder = "🏭 Префектура…"
         button = ("Добавить заказ", "➕", "new", "pref:new2")
         extra_buttons = [
+            ("Добавить технику", "🚜", "add_vehicle", "pref:veh"),
             ("Получить доступ", "🔓", "join_orders", "pref:join"),
         ]
         options = [

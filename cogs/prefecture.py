@@ -683,23 +683,32 @@ def pick_orders(member: discord.abc.User, act: str) -> list[dict]:
 
 
 class OrderPickView(discord.ui.View):
-    def __init__(self, act: str, items: list[dict]) -> None:
+    def __init__(self, act: str, items: list[dict], vehicles: Optional[list[dict]] = None) -> None:
         super().__init__(timeout=600)
         self.act = act
         options = []
+        for w in (vehicles or [])[:12]:  # техника — для «Получить доступ»
+            options.append(discord.SelectOption(label=f"🚜 {w['name']}"[:100], value=f"v{w['id']}",
+                                                description=f"Техника · {w['region']}"[:100]))
         for o in items:
             step = f" → {NEXT_STEP[o['status']][1]}" if act == "next" else ""
             options.append(discord.SelectOption(
                 label=f"№{o['id']} {o['items'].splitlines()[0]}"[:100], value=str(o["id"]),
                 description=f"{STATUSES[o['status']][0]}{step} · {destination_text(o)}"[:100],
                 emoji=PRIORITIES[o["priority"]].split()[0]))
+        options = options[:25]
         many = act == "join"
-        sel = discord.ui.Select(placeholder="Выберите заказы (можно несколько)" if many else "Выберите заказ",
+        sel = discord.ui.Select(placeholder="Выберите (можно несколько)" if many else "Выберите заказ",
                                 options=options, max_values=len(options) if many else 1)
         sel.callback = self.pick
         self.add_item(sel)
 
     async def pick(self, interaction: discord.Interaction) -> None:
+        if self.act == "join":
+            values = interaction.data["values"]
+            await join_order_threads(interaction, [int(v) for v in values if not v.startswith("v")],
+                                     [int(v[1:]) for v in values if v.startswith("v")])
+            return
         oid = int(interaction.data["values"][0])
         o = db.get(oid)
         if o is None or o["status"] not in OPEN:
@@ -775,9 +784,27 @@ async def reset_orders(client: discord.Client, user: discord.abc.User) -> str:
     return f"✅ Заказы сброшены: закрыто — **{closed}**, веток удалено — **{threads}**." + (f"\n{note}" if note else "")
 
 
-async def join_order_threads(interaction: discord.Interaction, oids: list[int]) -> None:
+async def join_order_threads(interaction: discord.Interaction, oids: list[int],
+                             vehicle_ids: Optional[list[int]] = None) -> None:
     await interaction.response.defer(ephemeral=True, thinking=True)
     done = []
+    if vehicle_ids:
+        from cogs import warehouses
+        for wid in vehicle_ids:
+            thread = await warehouses._get_thread(interaction.client, warehouses.thread_id(wid))
+            if thread is None:
+                await warehouses.publish_card(interaction.client, wid)
+                thread = await warehouses._get_thread(interaction.client, warehouses.thread_id(wid))
+            if thread is None:
+                continue
+            try:
+                if thread.archived:
+                    await thread.edit(archived=False)
+                await thread.add_user(interaction.user)
+                warehouses.drop_added_later(thread)
+                done.append(f"<#{thread.id}>")
+            except discord.HTTPException:
+                pass
     for oid in oids:
         o = db.get(oid)
         if o is None or o["status"] not in OPEN:
@@ -805,8 +832,19 @@ async def join_order_threads(interaction: discord.Interaction, oids: list[int]) 
 
 async def ask_order(interaction: discord.Interaction, act: str) -> None:
     items = pick_orders(interaction.user, act)
+    vehicles = []
+    if act == "join":
+        try:
+            from cogs import warehouses
+            vehicles = [w for w in warehouses.db.all() if w["category"] == "vehicle" and w["status"] != "closed"]
+        except Exception:
+            vehicles = []
+        if items or vehicles:
+            await interaction.response.send_message("**🔓 Получить доступ** — выберите заказы и технику:",
+                                                    view=OrderPickView(act, items[:13], vehicles), ephemeral=True)
+            return
     if not items:
-        text = {"open": "Открытых заказов нет.", "join": "Открытых заказов нет.",
+        text = {"open": "Открытых заказов нет.", "join": "Нет открытых заказов и техники.",
                 "take": "Нет заказов, которые можно взять.", "drop": "Вы не взяли ни одного заказа.",
                 "next": "Нет заказов, которые вы ведёте.", "cancel": "Нет заказов, которые вы можете отменить."}[act]
         await interaction.response.send_message(text, ephemeral=True)
@@ -1045,6 +1083,13 @@ class PrefecturePanel(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
 
+    async def add_vehicle(self, interaction: discord.Interaction) -> None:
+        from cogs import warehouses
+        if warehouses.db is None or not warehouses.has(interaction.user, "create"):
+            await no_rights(interaction, "⛔ Добавлять технику могут Фабрумы и выше.")
+            return
+        await interaction.response.send_modal(warehouses.WarehouseForm(interaction.user, vehicle=True))
+
     async def reset_orders(self, interaction: discord.Interaction) -> None:
         from cogs.warehouses import can_reset
         if not can_reset(interaction.user):
@@ -1136,8 +1181,8 @@ class PrefecturePanel(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏭 ПРЕФЕКТУРА",
-        description="Заказы, MPF, объекты, добыча и ресурсы — в меню ниже.\n"
-                    "Офицеры создают, Фабрумы исполняют.",
+        description="Заказы и техника (суперфтанки, эсминцы…): у каждого своя ветка, списки — ниже.\n"
+                    "🔓 «Получить доступ» — добавит вас в ветки заказов.",
         color=discord.Color.orange(),
     )
 

@@ -480,7 +480,18 @@ def card_view(wh: dict) -> discord.ui.View:
     return view
 
 
+def vehicle_channel_id() -> int:
+    """Техника живёт в Префектуре."""
+    try:
+        from cogs.prefecture import prefecture_channel_id
+        return prefecture_channel_id() or config.SECRETARIUM_CHANNEL_ID
+    except Exception:
+        return config.SECRETARIUM_CHANNEL_ID
+
+
 def target_channel_id(wh: dict) -> int:
+    if wh["category"] == "vehicle":
+        return vehicle_channel_id()
     if wh["category"] == "officer" and config.OFFICER_WAREHOUSE_CHANNEL_ID:
         return config.OFFICER_WAREHOUSE_CHANNEL_ID
     return config.SECRETARIUM_CHANNEL_ID
@@ -755,9 +766,16 @@ async def update_lists(client: discord.Client) -> None:
     """Список складов под панелью (без паролей). Название — ссылка на ветку склада."""
     active = [w for w in db.all() if w["status"] != "closed" and w["category"] != "personal"]
     officer_ch = config.OFFICER_WAREHOUSE_CHANNEL_ID
+    vehicles = [w for w in active if w["category"] == "vehicle"]
+    active = [w for w in active if w["category"] != "vehicle"]
     targets = {config.SECRETARIUM_CHANNEL_ID: [w for w in active if not (officer_ch and w["category"] == "officer")]}
     if officer_ch:
         targets[officer_ch] = [w for w in active if w["category"] == "officer"]
+    veh_ch = vehicle_channel_id()
+    if veh_ch and veh_ch != config.SECRETARIUM_CHANNEL_ID:
+        targets[veh_ch] = vehicles
+    else:
+        targets[config.SECRETARIUM_CHANNEL_ID] += vehicles
     for cid, items in targets.items():
         if not cid:
             continue
@@ -765,7 +783,7 @@ async def update_lists(client: discord.Client) -> None:
         if channel is None:
             continue
         title = "🎖️ Офицерские склады" if cid == officer_ch and cid != config.SECRETARIUM_CHANNEL_ID \
-            else "📋 Склады Легиона"
+            else "🚜 Техника" if cid == veh_ch and cid != config.SECRETARIUM_CHANNEL_ID else "📋 Склады Легиона"
         embeds = list_embeds(items, title)
         key = f"list:{cid}"
         row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
@@ -1812,7 +1830,8 @@ def panel_view() -> discord.ui.View:
     """Панель для публикации: «Добавить склад» и меню (кнопки складов — в их ветках)."""
     view = PanelView()
     for item in list(view.children):
-        if getattr(item, "custom_id", "") in ("whp:list", "whp:mine", "whp:reset", "whp:refresh", "whp:delete"):
+        if getattr(item, "custom_id", "") in ("whp:list", "whp:mine", "whp:reset", "whp:refresh", "whp:delete",
+                                              "whp:vehicle"):
             view.remove_item(item)
     return view
 
@@ -1957,7 +1976,7 @@ class WarResetChoice(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ СЕКРЕТАРИУМ",
-        description="Учёт складов и техники Легиона (суперфтанки, эсминцы…): список — ниже, у каждого своя ветка.\n"
+        description="Учёт складов Легиона: список — ниже, у каждого склада своя ветка. Техника — в Префектуре.\n"
                     "В ветке склада — пароль, ♻️ обновить, 🗑️ удалить, ⋯ ещё — изменить.\n"
                     "Личные склады видят только их владельцы и высшее командование.",
         color=discord.Color.dark_red(),
@@ -2060,8 +2079,8 @@ class Warehouses(commands.Cog):
             for action in ("search", "create", "password", "edit", "audit"):
                 db.grant(action, config.FABRUM_ROLE_ID)
             _meta_set("perm_fabrum_v2", "1")
-        if _meta_get("cards_v") != "15":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "15")
+        if _meta_get("cards_v") != "16":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "16")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
