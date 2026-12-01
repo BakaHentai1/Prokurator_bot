@@ -1095,6 +1095,30 @@ class OwnerView(discord.ui.View):
         error = await publish_card(interaction.client, wh["id"])
         if error:
             await interaction.followup.send(error, ephemeral=True)
+        await hand_over_thread(interaction.client, db.get(wh["id"]), wh["owner_id"], new_owner)
+
+
+async def hand_over_thread(client: discord.Client, wh: dict, old_owner_id: int, new_owner) -> None:
+    """Новый владелец — в ветку склада; из закрытой ветки личного склада прежний владелец уходит."""
+    thread = await _get_thread(client, thread_id(wh["id"]))
+    if thread is None:
+        return
+    try:
+        if thread.archived:
+            await thread.edit(archived=False)
+        await thread.add_user(new_owner)
+        await thread.send(f"👤 Склад передан: новый владелец — {new_owner.mention}.",
+                          allowed_mentions=discord.AllowedMentions(users=True))
+        drop_added_later(thread)
+    except discord.HTTPException as e:
+        log.warning("Не удалось добавить нового владельца в ветку склада %s: %s", wh["id"], e)
+    if wh["category"] == "personal" and thread.type == discord.ChannelType.private_thread:
+        old = thread.guild.get_member(old_owner_id) if thread.guild else None
+        if old is not None and not is_high(old):
+            try:
+                await thread.remove_user(old)
+            except discord.HTTPException:
+                pass
 
 
 class StatusView(discord.ui.View):
