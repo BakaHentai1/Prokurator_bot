@@ -646,8 +646,6 @@ class ElectionSetupView(discord.ui.View):
         super().__init__(timeout=900)
         self.draft = draft
         self.done = False
-        if not custom:  # у Консула и Легата правило выдвижения фиксировано
-            self.remove_item(self.nominees)
         self.sync()
 
     def sync(self) -> None:
@@ -655,8 +653,9 @@ class ElectionSetupView(discord.ui.View):
         d = self.draft
         for o in self.audience.options:
             o.default = o.value == d["audience"]
-        for o in self.nominees.options:
-            o.default = o.value == d["nominees"]
+        senior = d["nominees"] == "senior"
+        self.nominees.label = "Выдвигаются: офицеры" if senior else "Выдвигаются: все"
+        self.nominees.emoji = "🎖️" if senior else "🦅"
         self.role.default_values = [discord.Object(id=d["role_id"])] if d["role_id"] else []
 
     def summary(self) -> str:
@@ -685,15 +684,14 @@ class ElectionSetupView(discord.ui.View):
         self.sync()
         await interaction.response.edit_message(content=self.summary(), view=self)
 
-    @discord.ui.select(placeholder="Кто может выдвигаться: все легионеры",
-                       options=[discord.SelectOption(label=f"Выдвигаться могут {label}", value=key)
-                                for key, label in NOMINEES.items()], row=2)
-    async def nominees(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
-        self.draft["nominees"] = select.values[0]
+    @discord.ui.button(label="Выдвигаются: все", emoji="🦅", style=discord.ButtonStyle.secondary, row=2)
+    async def nominees(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        """Переключатель: все легионеры ↔ только офицеры."""
+        self.draft["nominees"] = "legion" if self.draft["nominees"] == "senior" else "senior"
         self.sync()
         await interaction.response.edit_message(content=self.summary(), view=self)
 
-    @discord.ui.button(label="Объявить выборы", emoji="🏛️", style=discord.ButtonStyle.success, row=3)
+    @discord.ui.button(label="Объявить выборы", emoji="🏛️", style=discord.ButtonStyle.success, row=2)
     async def publish(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if self.done:
             return
