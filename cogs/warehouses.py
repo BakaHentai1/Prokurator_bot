@@ -1299,13 +1299,10 @@ def sort_key(w: dict) -> tuple:
 
 
 PANEL_ACTIONS = [
-    ("pw", "Пароль склада", "🔑"),
-    ("open", "Открыть склад (изменить, статус, журнал)", "📂"),
-    ("screen", "Прикрепить скриншот", "📷"),
-    ("mine", "Мои склады", "👤"),
+    ("pw", "Пароль от склада", "🔑"),
     ("reset", "Сброс складов (Принцепс)", "⚠️"),
 ]
-ACTION_LABELS = dict([(v, l) for v, l, e in PANEL_ACTIONS] + [("refresh", "Обновил склад"),
+ACTION_LABELS = dict([(v, l) for v, l, e in PANEL_ACTIONS] + [("refresh", "Обновить склад"),
                                                               ("delete", "Удалить склад")])
 
 
@@ -1378,7 +1375,7 @@ class PanelView(discord.ui.View):
             return
         await interaction.response.send_modal(WarehouseForm())
 
-    @discord.ui.button(label="Обновил", emoji="♻️", style=discord.ButtonStyle.primary, custom_id="whp:refresh")
+    @discord.ui.button(label="Обновить", emoji="♻️", style=discord.ButtonStyle.primary, custom_id="whp:refresh")
     async def refresh_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.pick(interaction, "refresh")
 
@@ -1575,7 +1572,7 @@ def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ СЕКРЕТАРИУМ",
         description="Учёт складов Легиона — список ниже.\n"
-                    "Обновили склад в игре — жмите ♻️ «Обновил». Пароль — «⋯ Ещё» → 🔑, приходит только в личку.\n"
+                    "Обновили склад в игре — жмите ♻️ «Обновить». Пароль — «⋯ Ещё» → 🔑, приходит только в личку.\n"
                     "Личные склады видят только их владельцы и высшее командование.",
         color=discord.Color.dark_red(),
     )
