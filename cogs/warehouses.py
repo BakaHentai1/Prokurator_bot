@@ -391,19 +391,18 @@ def card_embed(wh: dict) -> discord.Embed:
     """Карточка склада: по строчке на каждое поле."""
     status, color = STATUSES.get(wh["status"], STATUSES["active"])
     place = wh["region"] + (f" / {wh['coords']}" if wh["coords"] else "")
-    lines = [
-        f"🏷️ **Категория:** {CATEGORIES.get(wh['category'], wh['category'])}",
-        f"📍 **Место:** {place}",
-        f"👤 **Владелец:** <@{wh['owner_id']}>",
-    ]
+    closed = wh["status"] == "closed"
+    lines = [f"📦 **Название:** {wh['name']}", f"📍 **Гекс / регион:** {place}"]
+    if not closed and wh["password"]:
+        lines.append(f"🔑 **Пароль:** ||{wh['password']}||")
+    lines.append(f"👤 **Владелец:** <@{wh['owner_id']}>")
+    lines.append(f"🏷️ **Категория:** {CATEGORIES.get(wh['category'], wh['category'])}")
     if wh["status"] != "active":
         lines.append(f"📊 **Статус:** {status}")
-    if wh["status"] != "closed":
+    if not closed:
         expires = expires_at(wh)
         lines.append(f"⚠️ **Срок истёк** <t:{expires}:R>" if expires <= time.time()
                      else f"⏳ **Удалится:** <t:{expires}:R>")
-        if wh["password"]:
-            lines.append(f"🔑 **Пароль:** ||{wh['password']}||")
     if wh["purpose"]:
         lines.append(f"🎯 {wh['purpose']}")
     if wh["comment"]:
@@ -2057,8 +2056,8 @@ class Warehouses(commands.Cog):
             for action in ("search", "create", "password", "edit", "audit"):
                 db.grant(action, config.FABRUM_ROLE_ID)
             _meta_set("perm_fabrum_v2", "1")
-        if _meta_get("cards_v") != "14":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "14")
+        if _meta_get("cards_v") != "15":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "15")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
