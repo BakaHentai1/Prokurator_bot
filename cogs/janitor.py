@@ -1,10 +1,7 @@
 """Уборщик: чтобы в каналах не копился мусор.
 
-1. Ответы «Только вы видите это сообщение» удаляются сами:
-   • простые ответы — через 3 минуты;
-   • окна с кнопками и меню (настройка операции, эдикта и т. п.) — через 14 минут
-     (дольше нельзя: Discord даёт боту 15 минут на такие сообщения);
-   • когда окно закончило работу (кнопки исчезли) — через 3 минуты.
+1. Ответы «Только вы видите это сообщение» удаляются через 10 минут
+   (после каждого нажатия в окне — отсчёт заново; очередь переживает перезапуск).
 2. Временные объявления в каналах (напоминания, «не явился», «MPF ждёт» и т. п.)
    ставятся в очередь через later() и удаляются в срок — очередь переживает перезапуск.
 3. Закрытые карточки (доставленные/отменённые заказы, забранные MPF, снятые объекты,
@@ -38,10 +35,47 @@ CLOSED_CARDS = [
 
 
 # ---------- 1. скрытые ответы ----------
+# Все сообщения «Только вы видите это сообщение» удаляются через EPHEMERAL_TTL.
+# Очередь хранится в файле — удаление не теряется и после перезапуска бота
+# (Discord позволяет удалить такое сообщение в течение 15 минут).
 
-def _has_view(kwargs: dict) -> bool:
-    view = kwargs.get("view")
-    return view is not None and view is not discord.utils.MISSING and len(getattr(view, "children", [])) > 0
+EPHEMERAL_TTL = 10 * 60
+TOKEN_LIFE = 15 * 60 - 30
+EPH_QUEUE = config.DATA_DIR / "ephemeral.json"
+_eph: dict[str, list] = {}  # "токен|сообщение" → [app_id, token, message, когда удалить, когда истекает токен]
+_eph_loaded = False
+
+
+def _eph_load() -> None:
+    global _eph, _eph_loaded
+    if _eph_loaded:
+        return
+    _eph_loaded = True
+    try:
+        _eph = json.loads(EPH_QUEUE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        _eph = {}
+
+
+def _eph_save() -> None:
+    try:
+        EPH_QUEUE.parent.mkdir(parents=True, exist_ok=True)
+        EPH_QUEUE.write_text(json.dumps(_eph), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def forget_later(interaction: discord.Interaction, message: str | int = "@original") -> None:
+    """Поставить скрытое сообщение в очередь на удаление."""
+    try:
+        _eph_load()
+        now = time.time()
+        _eph[f"{interaction.token[-12:]}|{message}"] = [
+            interaction.application_id, interaction.token, message,
+            now + EPHEMERAL_TTL, now + TOKEN_LIFE]
+        _eph_save()
+    except Exception:
+        pass
 
 
 _orig_send = discord.InteractionResponse.send_message
@@ -51,31 +85,24 @@ _orig_webhook_send = discord.Webhook.send
 
 
 async def _send_message(self, *args, **kwargs):
+    result = await _orig_send(self, *args, **kwargs)
     if kwargs.get("ephemeral") and kwargs.get("delete_after") is None:
-        kwargs["delete_after"] = LONG if _has_view(kwargs) else SHORT
-    return await _orig_send(self, *args, **kwargs)
+        forget_later(self._parent)
+    return result
 
 
 async def _edit_message(self, *args, **kwargs):
+    result = await _orig_edit(self, *args, **kwargs)
     message = getattr(self._parent, "message", None)
-    ephemeral = bool(message and message.flags.ephemeral)
-    if ephemeral and kwargs.get("delete_after") is None and "view" in kwargs and not _has_view(kwargs):
-        kwargs["delete_after"] = SHORT  # окно закончило работу
-    return await _orig_edit(self, *args, **kwargs)
-
-
-async def _drop_original(interaction: discord.Interaction, delay: int) -> None:
-    await asyncio.sleep(delay)
-    try:
-        await interaction.delete_original_response()
-    except discord.HTTPException:
-        pass
+    if message is not None and message.flags.ephemeral:
+        forget_later(self._parent)  # свежий токен — отсчёт заново
+    return result
 
 
 async def _defer(self, *args, **kwargs):
     result = await _orig_defer(self, *args, **kwargs)
     if kwargs.get("ephemeral") and kwargs.get("thinking"):
-        asyncio.create_task(_drop_original(self._parent, LONG))
+        forget_later(self._parent)
     return result
 
 
@@ -86,11 +113,37 @@ async def _webhook_send(self, *args, **kwargs):
     kwargs["wait"] = True
     msg = await _orig_webhook_send(self, *args, **kwargs)
     try:
-        delay = LONG if _has_view(kwargs) else SHORT
-        asyncio.create_task(msg.delete(delay=delay))
+        if self.token and msg is not None:
+            _eph_load()
+            now = time.time()
+            _eph[f"{self.token[-12:]}|{msg.id}"] = [self.id, self.token, msg.id, now + EPHEMERAL_TTL, now + TOKEN_LIFE]
+            _eph_save()
     except Exception:
         pass
     return msg if asked_wait else None
+
+
+async def sweep_ephemeral(client: discord.Client) -> None:
+    _eph_load()
+    if not _eph:
+        return
+    now = time.time()
+    changed = False
+    for key, (app_id, token, message, due, expires) in list(_eph.items()):
+        if now > expires:
+            _eph.pop(key, None)  # токен истёк — Discord уже не даст удалить
+            changed = True
+            continue
+        if now < due:
+            continue
+        try:
+            await discord.Webhook.partial(app_id, token, client=client).delete_message(message)
+        except discord.HTTPException:
+            pass
+        _eph.pop(key, None)
+        changed = True
+    if changed:
+        _eph_save()
 
 
 async def _report(interaction: discord.Interaction, error: Exception, where: str) -> None:
@@ -155,10 +208,12 @@ class Janitor(commands.Cog):
         self.bot = bot
         self.sweep.start()
         self.cards.start()
+        self.ephemeral.start()
 
     async def cog_unload(self) -> None:
         self.sweep.cancel()
         self.cards.cancel()
+        self.ephemeral.cancel()
 
     @tasks.loop(minutes=1)
     async def sweep(self) -> None:
@@ -183,6 +238,10 @@ class Janitor(commands.Cog):
                     keep.append([cid, mid, when])
             await asyncio.sleep(0.5)
         _save(keep)
+
+    @tasks.loop(seconds=30)
+    async def ephemeral(self) -> None:
+        await sweep_ephemeral(self.bot)
 
     @tasks.loop(minutes=10)
     async def cards(self) -> None:
@@ -215,6 +274,7 @@ class Janitor(commands.Cog):
 
     @sweep.before_loop
     @cards.before_loop
+    @ephemeral.before_loop
     async def _wait(self) -> None:
         await self.bot.wait_until_ready()
 
