@@ -348,6 +348,19 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
 
 # ---------- приватная ветка заказа ----------
 
+def fabrum_plus_mentions(guild: Optional[discord.Guild]) -> str:
+    """Пинг всех от Фабрума и выше (и Префекта) — при новой ветке в Префектуре."""
+    ids = [config.FABRUM_ROLE_ID, config.CENTURION_ROLE_ID, config.LEGATE_ROLE_ID, config.SENATE_ROLE_ID,
+           config.CONSUL_ROLE_ID, config.PRINCEPS_ROLE_ID]
+    if guild is not None:
+        ids += [r.id for r in guild.roles if "префект" in r.name.casefold()]
+    seen = []
+    for i in ids:
+        if i and i not in seen:
+            seen.append(i)
+    return " ".join(f"<@&{i}>" for i in seen)
+
+
 def senior_role_ids() -> list[int]:
     return [r for r in (config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID) if r]
 
@@ -378,9 +391,11 @@ async def create_order_thread(client: discord.Client, o: dict, channel) -> None:
         pass
     try:
         card = await thread.send(
-            content=f"<@{o['author_id']}>\nЗдесь обсуждаем заказ. Кнопки: 🙋 взять · следующий этап · ↩️ отказаться · 🗑️ удалить.",
+            content=(f"{'🔴 Срочный заказ! ' if o['priority'] == 'urgent' else '📦 Новый заказ! '}"
+                     f"{fabrum_plus_mentions(channel.guild)} · заказчик <@{o['author_id']}>\n"
+                     "Здесь обсуждаем заказ. Кнопки: 🙋 взять · следующий этап · ↩️ отказаться · 🗑️ удалить."),
             embed=order_embed(o), view=order_view(o),
-            allowed_mentions=discord.AllowedMentions(users=True))
+            allowed_mentions=discord.AllowedMentions(users=True, roles=True))
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_card:{o['id']}", str(card.id)))
         db.conn.commit()
     except discord.HTTPException:
@@ -542,7 +557,7 @@ class OrderSetupView(discord.ui.View):
         db.log(oid, interaction.user.id, "new")
         await create_order_thread(interaction.client, o, interaction.channel)
         tid = order_thread_id(oid)
-        if o["priority"] == "urgent" and config.FABRUM_ROLE_ID and tid:
+        if False:  # срочный пинг теперь в первом сообщении ветки
             # срочный — зовём Фабрумов в ветку (в общий чат ничего не пишем)
             thread = interaction.client.get_channel(tid)
             if thread is not None:

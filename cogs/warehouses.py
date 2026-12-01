@@ -679,10 +679,15 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
             await _drop_system_message(target)
         await add_command(thread, wh)
         intro = f"<@{wh['owner_id']}>"
+        roles_ping = False
         if private:
             intro += "\n🔒 Личный склад — ветку видят владелец и командование."
+        elif wh["category"] == "vehicle":  # новая техника в Префектуре — зовём Фабрумов и выше
+            from cogs.prefecture import fabrum_plus_mentions
+            intro = f"🚜 Новая техника! {fabrum_plus_mentions(target.guild)} · владелец <@{wh['owner_id']}>"
+            roles_ping = True
         msg = await thread.send(content=intro, embed=embed, view=view,
-                                allowed_mentions=discord.AllowedMentions(users=True))
+                                allowed_mentions=discord.AllowedMentions(users=True, roles=roles_ping))
         _meta_set(f"wh_card:{wid}", str(msg.id))
         shot = screen_path(wid)
         if shot:
