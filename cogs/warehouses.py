@@ -35,7 +35,7 @@ SCHEMA_VERSION = 2
 
 EXPIRE_HOURS = 50  # через столько часов без обновления склад удаляется игрой
 # (часов с последнего обновления, номер напоминания)
-REMINDERS = [(38, 1), (49, 2), (50, 3)]
+REMINDERS = [(EXPIRE_HOURS - 12, 1), (EXPIRE_HOURS - 6, 2), (EXPIRE_HOURS, 3)]  # за 12 ч, за 6 ч, срок вышел
 
 STATUSES = {
     "active": ("🟢 Активен", discord.Color.green()),
@@ -1521,47 +1521,52 @@ async def clear_reminders(client: discord.Client, wid: int) -> None:
 
 
 async def send_reminder(client: discord.Client, wh: dict, stage: int) -> None:
+    """За 12 и за 6 часов до удаления (и когда срок вышел): сообщение в ветку склада
+    и в личку владельцу (по умолчанию это создатель склада)."""
     expires = expires_at(wh)
     place = wh["region"] + (f" / {wh['coords']}" if wh["coords"] else "")
     name = f"№{wh['id']} «{wh['name']}» ({place})"
-    if jump_url(wh):
-        name = f"[{name}]({jump_url(wh)})"
     if stage >= 3:
-        text = f"❗ Склад {name} не обновлялся {EXPIRE_HOURS} ч — возможно, удалён игрой."
+        text = f"❗ Склад {name} не обновлялся {EXPIRE_HOURS} ч — возможно, уже удалён игрой."
     else:
-        text = f"⏰ Обновите склад {name} — удалится <t:{expires}:R>."
+        left = 12 if stage == 1 else 6
+        text = f"⏰ Склад {name} скоро удалится — <t:{expires}:R> (меньше {left} ч). Обновите его в игре и нажмите ♻️ «Обновить»."
     view = discord.ui.View(timeout=None)
-    view.add_item(CardButton("refresh", wh["id"], "Обновил", "♻️", discord.ButtonStyle.success))
+    view.add_item(CardButton("refresh", wh["id"], "Обновить", "♻️", discord.ButtonStyle.success))
     await clear_reminders(client, wh["id"])  # остаётся только самое свежее напоминание
 
-    if wh["category"] == "personal":
-        try:
-            owner = client.get_user(wh["owner_id"]) or await client.fetch_user(wh["owner_id"])
-            msg = await owner.send(text, view=view)
-            db.add_reminder_msg(wh["id"], msg.channel.id, msg.id)
-            log.info("Напоминание %d о складе %s отправлено владельцу в личку", stage, wh["id"])
-            return
-        except discord.HTTPException:
-            log.info("Личка владельца склада %s закрыта — пишу в Секретариум", wh["id"])
-            text = (f"⏰ Обновите свой личный склад №{wh['id']} — удалится <t:{expires}:R>. "
-                    "(Откройте личные сообщения от бота — напоминания будут приходить туда.)")
-
+    # 1. в ветку склада
     channel = await _get_thread(client, thread_id(wh["id"]))
     if channel is not None and channel.archived:
         try:
             await channel.edit(archived=False)
         except discord.HTTPException:
             pass
-    if channel is None:
-        channel = client.get_channel(config.SECRETARIUM_CHANNEL_ID) or await client.fetch_channel(
-            config.SECRETARIUM_CHANNEL_ID)
-    msg = await channel.send(
-        f"<@{wh['owner_id']}> {text}",
-        view=view,
-        allowed_mentions=discord.AllowedMentions(users=True),
-    )
-    db.add_reminder_msg(wh["id"], msg.channel.id, msg.id)
-    log.info("Напоминание %d о складе %s отправлено в Секретариум", stage, wh["id"])
+    if channel is not None:
+        try:
+            msg = await channel.send(text, view=view, allowed_mentions=discord.AllowedMentions.none())
+            db.add_reminder_msg(wh["id"], msg.channel.id, msg.id)
+        except discord.HTTPException as e:
+            log.warning("Напоминание в ветку склада %s не ушло: %s", wh["id"], e)
+
+    # 2. в личку владельцу
+    dm_text = text
+    if jump_url(wh):
+        dm_text += f"\nВетка склада: {jump_url(wh)}"
+    try:
+        owner = client.get_user(wh["owner_id"]) or await client.fetch_user(wh["owner_id"])
+        msg = await owner.send(dm_text, view=view)
+        db.add_reminder_msg(wh["id"], msg.channel.id, msg.id)
+    except discord.HTTPException:
+        log.info("Личка владельца склада %s закрыта", wh["id"])
+        if channel is not None:  # личка закрыта — упомянуть владельца в ветке
+            try:
+                msg = await channel.send(f"<@{wh['owner_id']}> ⬆️ (личка закрыта — откройте сообщения от бота)",
+                                         allowed_mentions=discord.AllowedMentions(users=True))
+                db.add_reminder_msg(wh["id"], msg.channel.id, msg.id)
+            except discord.HTTPException:
+                pass
+    log.info("Напоминание %d о складе %s отправлено", stage, wh["id"])
 
 
 # ---------- списки складов и закреплённая панель ----------
