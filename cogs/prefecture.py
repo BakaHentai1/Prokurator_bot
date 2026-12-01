@@ -494,20 +494,56 @@ def find_warehouse(text: str) -> Optional[int]:
 
 
 class OrderForm(discord.ui.Modal, title="Новый производственный заказ"):
-    items = discord.ui.TextInput(label="Что нужно", style=discord.TextStyle.paragraph, max_length=1000,
-                                 placeholder="Например:\n100 ящиков 7.62\n20 ящиков бинтов")
-    destination = discord.ui.TextInput(label="Куда доставить", max_length=150,
-                                       placeholder="Номер склада (№3) или место: Deadlands / Abandoned Ward")
-    comment = discord.ui.TextInput(label="Комментарий (необязательно)", style=discord.TextStyle.paragraph,
-                                   max_length=500, required=False)
+    """Что нужно · склад из списка (или место текстом) · комментарий."""
+
+    def __init__(self, member: Optional[discord.abc.User] = None) -> None:
+        super().__init__()
+        self.items = discord.ui.TextInput(label="Что нужно", style=discord.TextStyle.paragraph, max_length=1000,
+                                          placeholder="Например:\n100 ящиков 7.62\n20 ящиков бинтов")
+        self.add_item(self.items)
+        self.warehouse = None
+        options = []
+        try:
+            from cogs import warehouses
+            if warehouses.db is not None:
+                ws = [w for w in warehouses.db.all() if w["status"] != "closed" and w["category"] != "vehicle"
+                      and (member is None or warehouses.can_see(member, w))]
+                ws.sort(key=lambda w: (w["region"].casefold(), w["name"].casefold()))
+                for w in ws[:25]:
+                    place = w["region"] + (f" / {w['coords']}" if w["coords"] else "")
+                    options.append(discord.SelectOption(label=f"№{w['id']} {w['name']}"[:100], value=str(w["id"]),
+                                                        description=place[:100]))
+        except Exception:
+            options = []
+        if options:
+            self.warehouse = discord.ui.Select(placeholder="Выберите склад", options=options, required=False)
+            self.add_item(discord.ui.Label(text="Куда доставить — склад", component=self.warehouse,
+                                           description="Или впишите место ниже, если склада нет в списке"))
+        self.destination = discord.ui.TextInput(
+            label="…или место текстом" if options else "Куда доставить", max_length=150, required=not options,
+            placeholder="Например: Deadlands / Abandoned Ward")
+        self.add_item(self.destination)
+        self.comment = discord.ui.TextInput(label="Комментарий (необязательно)", style=discord.TextStyle.paragraph,
+                                            max_length=500, required=False)
+        self.add_item(self.comment)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         deadline = None
+        wid = int(self.warehouse.values[0]) if self.warehouse is not None and self.warehouse.values else None
+        destination = self.destination.value.strip()
+        if wid:
+            from cogs import warehouses
+            w = warehouses.db.get(wid)
+            if w is not None:
+                destination = f"№{w['id']} {w['name']}"
+        elif not destination:
+            await interaction.response.send_message("Выберите склад или впишите место доставки.", ephemeral=True)
+            return
         draft = {
             "channel_id": interaction.channel.id,
             "items": self.items.value.strip(),
-            "destination": self.destination.value.strip(),
-            "warehouse_id": find_warehouse(self.destination.value),
+            "destination": destination,
+            "warehouse_id": wid or find_warehouse(destination),
             "comment": self.comment.value.strip(),
             "priority": "normal",
             "deadline": deadline,
@@ -1146,7 +1182,7 @@ class PrefecturePanel(discord.ui.View):
         if not is_officer(interaction.user):
             await no_rights(interaction, "⛔ Заказы создают офицеры. Фабрумы берут их кнопкой «Беру».")
             return
-        await interaction.response.send_modal(OrderForm())
+        await interaction.response.send_modal(OrderForm(interaction.user))
 
     @discord.ui.button(label="Открытые заказы", emoji="📋", style=discord.ButtonStyle.primary, custom_id="pref:list")
     async def open_list(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -1323,7 +1359,7 @@ class Prefecture(commands.Cog):
         if not is_officer(interaction.user):
             await no_rights(interaction, "⛔ Заказы создают офицеры. Фабрумы берут их кнопкой «Беру».")
             return
-        await interaction.response.send_modal(OrderForm())
+        await interaction.response.send_modal(OrderForm(interaction.user))
 
     @app_commands.command(name="префектура", description="Опубликовать и закрепить панель Префектуры в этом канале")
     @app_commands.default_permissions(administrator=True)

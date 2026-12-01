@@ -1854,10 +1854,11 @@ class PanelView(discord.ui.View):
     async def old_mine(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.mine(interaction)
 
-    @discord.ui.button(emoji="⚠️", style=discord.ButtonStyle.primary, custom_id="whp:reset", row=0)
+    @discord.ui.button(label="Не нажимать!!!", emoji="⚠️", style=discord.ButtonStyle.primary,
+                       custom_id="whp:reset", row=0)
     async def old_reset(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not can_reset(interaction.user):
-            await deny(interaction, "⛔ Сброс складов доступен только Принцепсу.")
+            await deny(interaction, "Я же сказал не нажимай! 😤")
             return
         await interaction.response.send_modal(WarResetModal())
 
