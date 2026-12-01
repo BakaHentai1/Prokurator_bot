@@ -17,9 +17,10 @@ EXTENSIONS = ["cogs.janitor", "cogs.registration", "cogs.warehouses", "cogs.cons
 
 
 class Prokurator(commands.Bot):
-    def __init__(self) -> None:
+    def __init__(self, content: bool = True) -> None:
         intents = discord.Intents.default()
         intents.members = True  # нужно, чтобы бот видел, кто зашёл на сервер
+        intents.message_content = content  # скриншоты складов через Ctrl+V в чат
         super().__init__(command_prefix="!", intents=intents)
 
     async def setup_hook(self) -> None:
@@ -54,7 +55,12 @@ class Prokurator(commands.Bot):
 def main() -> None:
     config.check()
     config.DATA_DIR.mkdir(exist_ok=True)
-    Prokurator().run(config.TOKEN, log_handler=None)
+    try:
+        Prokurator().run(config.TOKEN, log_handler=None)
+    except discord.PrivilegedIntentsRequired:
+        log.warning("В Discord Developer Portal выключен «Message Content Intent» — скриншоты через Ctrl+V "
+                    "в чат недоступны, остаётся загрузка файлом. Запускаюсь без него.")
+        Prokurator(content=False).run(config.TOKEN, log_handler=None)
 
 
 if __name__ == "__main__":

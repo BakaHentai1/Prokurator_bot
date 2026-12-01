@@ -72,6 +72,7 @@ AUDIT_LABELS = {
     "refresh": "отметил обновление склада",
     "war_reset": "закрыл склад при сбросе складов",
     "delete": "удалил склад",
+    "screen": "прикрепил скриншот",
 }
 
 
@@ -395,6 +396,7 @@ MENU_OPEN = [
     ("owner", "Сменить владельца", "👤"),
     ("setpw", "Сменить пароль", "🔄"),
     ("status", "Статус / категория", "📊"),
+    ("screen", "Скриншот склада", "📷"),
     ("log", "Журнал", "📜"),
     ("delete", "Удалить склад", "🗑️"),
 ]
@@ -536,7 +538,8 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
         mark = STATUS_DOTS.get(w["status"], "")
         if w["category"] not in ("general", "personal"):
             mark += CATEGORIES[w["category"]].split()[0]
-        blocks.append(f"{mark} №{w['id']} **{w['name']}**{place} · <@{w['owner_id']}> · {left_text(w)}")
+        shot = " 📷" if screen_path(w["id"]) else ""
+        blocks.append(f"{mark} №{w['id']} **{w['name']}**{shot}{place} · <@{w['owner_id']}> · {left_text(w)}")
     embeds, chunk = [], ""
     for line in blocks:
         if len(chunk) + len(line) + 1 > 3900:
@@ -966,7 +969,11 @@ async def on_card_button(interaction: discord.Interaction, action: str, wid: int
             "Не пересылайте пароль в общие каналы."
         )
         try:
-            await member.send(text)
+            shot = screen_path(wh["id"])
+            if shot:
+                await member.send(text, file=discord.File(shot, filename=f"screen{shot.suffix}"))
+            else:
+                await member.send(text)
         except (discord.Forbidden, discord.HTTPException):
             await interaction.followup.send(
                 "Не удалось написать вам в личку. Разрешите личные сообщения от участников сервера "
@@ -1037,11 +1044,132 @@ async def on_card_button(interaction: discord.Interaction, action: str, wid: int
             return
         await interaction.response.send_message(embed=history_embed(wh), ephemeral=True)
 
+    elif action == "screen":
+        if wh["status"] == "closed" or not can(member, wh, "edit"):
+            await deny(interaction)
+            return
+        await ask_screen(interaction, wh)
+
     elif action == "delete":
         if not can_delete(member, wh):
             await deny(interaction, "⛔ Удалить склад могут его владелец, Консулы и Принцепс.")
             return
         await interaction.response.send_modal(DeleteModal(wh["id"], wh["name"]))
+
+
+# ---------- скриншот склада ----------
+
+SCREENS = config.DATA_DIR / "screens"
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+
+def screen_path(wid: int):
+    for ext in IMAGE_EXT:
+        path = SCREENS / f"{wid}{ext}"
+        if path.exists():
+            return path
+    return None
+
+
+async def save_screen(client: discord.Client, user: discord.abc.User, wh: dict,
+                      attachment: discord.Attachment) -> Optional[str]:
+    """Сохраняет картинку к складу. Возвращает текст ошибки или None."""
+    ext = "." + (attachment.filename.rsplit(".", 1)[-1].lower() if "." in attachment.filename else "png")
+    if ext not in IMAGE_EXT and not (attachment.content_type or "").startswith("image/"):
+        return "Это не картинка. Нужен скриншот (png, jpg, webp)."
+    if ext not in IMAGE_EXT:
+        ext = ".png"
+    if attachment.size > 10 * 1024 * 1024:
+        return "Картинка больше 10 МБ."
+    data = await attachment.read()
+    SCREENS.mkdir(parents=True, exist_ok=True)
+    old = screen_path(wh["id"])
+    if old:
+        old.unlink()
+    (SCREENS / f"{wh['id']}{ext}").write_bytes(data)
+    await audit(client, user, wh, "screen")
+    schedule_list(client)
+    return None
+
+
+def drop_screen(wid: int) -> None:
+    path = screen_path(wid)
+    if path:
+        path.unlink()
+
+
+async def send_card(interaction: discord.Interaction, wh: dict) -> None:
+    """Карточка склада (видна только нажавшему) — со скриншотом, если он есть."""
+    embed, path = card_embed(wh), screen_path(wh["id"])
+    if path:
+        embed.set_image(url=f"attachment://screen{path.suffix}")
+        await interaction.response.send_message(embed=embed, view=card_view(wh), ephemeral=True,
+                                                file=discord.File(path, filename=f"screen{path.suffix}"))
+    else:
+        await interaction.response.send_message(embed=embed, view=card_view(wh), ephemeral=True)
+
+
+class ScreenModal(discord.ui.Modal, title="📷 Скриншот склада"):
+    def __init__(self, wid: int) -> None:
+        super().__init__()
+        self.wid = wid
+        self.upload = discord.ui.FileUpload(max_values=1, required=True)
+        self.add_item(discord.ui.Label(text="Скриншот (картинка)", component=self.upload,
+                                       description="Перетащите файл, вставьте (Ctrl+V) или выберите"))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        wh = db.get(self.wid)
+        if wh is None or not can(interaction.user, wh, "edit"):
+            await deny(interaction)
+            return
+        if not self.upload.values:
+            await interaction.response.send_message("Файл не получен.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        err = await save_screen(interaction.client, interaction.user, wh, self.upload.values[0])
+        await interaction.followup.send(err or f"✅ Скриншот прикреплён к складу №{wh['id']} «{wh['name']}».",
+                                        ephemeral=True)
+
+
+class ScreenWaitView(discord.ui.View):
+    def __init__(self, wid: int) -> None:
+        super().__init__(timeout=180)
+        self.wid = wid
+
+    @discord.ui.button(label="Выбрать файл", emoji="📎", style=discord.ButtonStyle.secondary)
+    async def pick(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_modal(ScreenModal(self.wid))
+
+
+async def ask_screen(interaction: discord.Interaction, wh: dict) -> None:
+    client = interaction.client
+    if not client.intents.message_content:  # чтение сообщений выключено — только загрузка файлом
+        await interaction.response.send_modal(ScreenModal(wh["id"]))
+        return
+    await interaction.response.send_message(
+        f"📷 **Склад №{wh['id']} «{wh['name']}»**\nВставьте скриншот прямо в этот чат (**Ctrl+V**) и отправьте "
+        "в течение 3 минут — бот заберёт его и удалит сообщение. Или нажмите «📎 Выбрать файл».",
+        view=ScreenWaitView(wh["id"]), ephemeral=True)
+    channel_id, user_id = interaction.channel_id, interaction.user.id
+
+    def check(m: discord.Message) -> bool:
+        return (m.author.id == user_id and m.channel.id == channel_id
+                and any((a.content_type or "").startswith("image/") for a in m.attachments))
+    try:
+        msg = await client.wait_for("message", check=check, timeout=180)
+    except asyncio.TimeoutError:
+        return
+    att = next(a for a in msg.attachments if (a.content_type or "").startswith("image/"))
+    err = await save_screen(client, interaction.user, db.get(wh["id"]) or wh, att)
+    try:
+        await msg.delete()
+    except discord.HTTPException:
+        pass
+    try:
+        await interaction.followup.send(err or f"✅ Скриншот прикреплён к складу №{wh['id']} «{wh['name']}».",
+                                        ephemeral=True)
+    except discord.HTTPException:
+        pass
 
 
 def can_delete(member: discord.abc.User, wh: dict) -> bool:
@@ -1088,6 +1216,7 @@ async def delete_warehouse(client: discord.Client, user: discord.abc.User, wh: d
     db.conn.execute("DELETE FROM reminder_msgs WHERE warehouse_id = ?", (wh["id"],))
     db.conn.execute("DELETE FROM warehouses WHERE id = ?", (wh["id"],))
     db.conn.commit()
+    drop_screen(wh["id"])
     schedule_list(client)
 
 
@@ -1173,6 +1302,7 @@ PANEL_ACTIONS = [
     ("refresh", "Обновил склад", "♻️"),
     ("pw", "Пароль склада", "🔑"),
     ("open", "Открыть склад (изменить, статус, журнал)", "📂"),
+    ("screen", "Прикрепить скриншот", "📷"),
     ("delete", "Удалить склад", "🗑️"),
     ("mine", "Мои склады", "👤"),
     ("reset", "Сброс складов (Принцепс)", "⚠️"),
@@ -1185,6 +1315,7 @@ def picker_items(member: discord.abc.User, action: str) -> list[dict]:
         "pw": lambda w: w["status"] != "closed" and can(member, w, "password"),
         "delete": lambda w: can_delete(member, w),
         "open": lambda w: can_see(member, w),
+        "screen": lambda w: w["status"] != "closed" and can(member, w, "edit"),
     }
     ok = checks[action]
     items = [w for w in db.all() if ok(w)]
@@ -1229,7 +1360,7 @@ class PickerView(discord.ui.View):
             if wh is None or not can_see(interaction.user, wh):
                 await deny(interaction)
                 return
-            await interaction.response.send_message(embed=card_embed(wh), view=card_view(wh), ephemeral=True)
+            await send_card(interaction, wh)
             return
         await on_card_button(interaction, self.action, wid)
 
