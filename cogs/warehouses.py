@@ -378,7 +378,7 @@ def card_embed(wh: dict) -> discord.Embed:
         expires = expires_at(wh)
         tail = (f"⚠️ срок истёк <t:{expires}:R>" if expires <= time.time()
                 else f"⏳ удалится <t:{expires}:R>")
-        lines.append(f"♻️ обновлён <t:{wh['refreshed_at']}:R> · {tail}")
+        lines.append(tail)
     if wh["comment"]:
         lines.append(f"💬 {wh['comment'][:200]}")
     if wh["category"] == "personal":
@@ -516,6 +516,14 @@ def schedule_list(client: discord.Client, delay: float = 3) -> None:
         pass
 
 
+def left_text(w: dict) -> str:
+    """Сколько осталось до удаления склада игрой."""
+    exp = int(expires_at(w))
+    if exp <= time.time():
+        return "⌛ срок истёк"
+    return f"⏳ удалится <t:{exp}:R>"
+
+
 def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
     if not items:
         return [discord.Embed(title=title, description="Складов пока нет.", color=discord.Color.dark_red())]
@@ -528,7 +536,7 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
         mark = STATUS_DOTS.get(w["status"], "")
         if w["category"] not in ("general", "personal"):
             mark += CATEGORIES[w["category"]].split()[0]
-        blocks.append(f"{mark} №{w['id']} **{w['name']}**{place} · <@{w['owner_id']}> · ♻️ <t:{w['refreshed_at']}:R>")
+        blocks.append(f"{mark} №{w['id']} **{w['name']}**{place} · <@{w['owner_id']}> · {left_text(w)}")
     embeds, chunk = [], ""
     for line in blocks:
         if len(chunk) + len(line) + 1 > 3900:
@@ -1148,7 +1156,7 @@ async def send_list(interaction: discord.Interaction, items: list[dict], title: 
         mark = STATUS_DOTS.get(w["status"], "")
         if w["category"] != "general":
             mark += CATEGORIES[w["category"]].split()[0]
-        lines.append(f"{mark} {name} — {place} · <@{w['owner_id']}> · ♻️ <t:{w['refreshed_at']}:R>")
+        lines.append(f"{mark} {name} — {place} · <@{w['owner_id']}> · {left_text(w)}")
     embed = discord.Embed(title=f"{title}: {len(items)}", description="\n".join(lines)[:4000],
                           color=discord.Color.dark_red())
     if len(items) > 25:
@@ -1186,9 +1194,10 @@ def picker_items(member: discord.abc.User, action: str) -> list[dict]:
 
 def wh_option(w: dict) -> discord.SelectOption:
     place = w["region"] + (f" / {w['coords']}" if w["coords"] else "")
-    hours = max(0, int((time.time() - w["refreshed_at"]) // 3600))
+    left = int(expires_at(w) - time.time())
+    left = f"осталось {left // 3600} ч {left % 3600 // 60} мин" if left > 0 else "срок истёк"
     return discord.SelectOption(label=f"№{w['id']} {w['name']}"[:100], value=str(w["id"]),
-                                description=f"{place} · обновлён {hours} ч назад"[:100],
+                                description=f"{place} · {left}"[:100],
                                 emoji=STATUS_DOTS.get(w["status"]) or None)
 
 
