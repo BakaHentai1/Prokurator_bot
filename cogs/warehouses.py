@@ -394,8 +394,7 @@ def card_embed(wh: dict) -> discord.Embed:
 
 # Действия в меню «⋯ Ещё»
 MENU_OPEN = [
-    ("edit", "Изменить данные", "✏️"),
-    ("move", "Изменить место", "📍"),
+    ("edit", "Изменить данные (название, место…)", "✏️"),
     ("owner", "Сменить владельца", "👤"),
     ("setpw", "Сменить пароль", "🔄"),
     ("status", "Статус / категория", "📊"),
@@ -981,6 +980,8 @@ class PasswordModal(discord.ui.Modal):
 
 class EditModal(discord.ui.Modal, title="Изменить склад"):
     name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
+    region = discord.ui.TextInput(label="Гекс", placeholder="Например: Deadlands", max_length=60)
+    coords = discord.ui.TextInput(label="Регион", placeholder="Например: Abandoned Ward", max_length=60, required=False)
     purpose = discord.ui.TextInput(label="Назначение", max_length=100)
     comment = discord.ui.TextInput(
         label="Комментарий", style=discord.TextStyle.paragraph, max_length=500, required=False
@@ -990,6 +991,8 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
         super().__init__()
         self.wid = wh["id"]
         self.name.default = wh["name"]
+        self.region.default = wh["region"]
+        self.coords.default = wh["coords"] or ""
         self.purpose.default = wh["purpose"]
         self.comment.default = wh["comment"]
 
@@ -1001,10 +1004,13 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
         await interaction.response.defer(ephemeral=True, thinking=True)
         new = {
             "name": self.name.value.strip(),
+            "region": self.region.value.strip(),
+            "coords": self.coords.value.strip(),
             "purpose": self.purpose.value.strip(),
             "comment": self.comment.value.strip(),
         }
-        diff = changes(wh, new, {"name": "Название", "purpose": "Назначение", "comment": "Комментарий"})
+        diff = changes(wh, new, {"name": "Название", "region": "Гекс", "coords": "Регион",
+                                 "purpose": "Назначение", "comment": "Комментарий"})
         if not diff:
             await interaction.followup.send("Ничего не изменилось.", ephemeral=True)
             return
@@ -1920,8 +1926,8 @@ class Warehouses(commands.Cog):
         # недоделанные после перезапуска добавления людей в ветки — повторить
         db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
         db.conn.commit()
-        if _meta_get("cards_v") != "5":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "5")
+        if _meta_get("cards_v") != "6":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "6")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
