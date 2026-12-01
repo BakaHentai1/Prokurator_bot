@@ -694,15 +694,7 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
                                     users=wh["category"] != "vehicle", roles=roles_ping))
         _meta_set(f"wh_card:{wid}", str(msg.id))
         if private:
-            # личный склад: зовём только владельца и старших офицеров; пинг удалится через минуту
-            roles = " ".join(f"<@&{r}>" for r in (config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID) if r)
-            try:
-                ping = await thread.send(f"🔒 Новый личный склад: <@{wh['owner_id']}> {roles}",
-                                         allowed_mentions=discord.AllowedMentions(users=True, roles=True))
-                from cogs.janitor import later
-                later(ping, 60)
-            except discord.HTTPException:
-                pass
+            pass  # личный склад: пингуется только владелец (в первом сообщении), больше никого
         elif wh["category"] != "vehicle":
             # новый склад: зовём Фабрумов и выше (офицерский — офицеров); пинг сам удалится через минуту
             from cogs.prefecture import fabrum_plus_mentions
