@@ -453,6 +453,15 @@ async def close_order_thread(client: discord.Client, oid: int, status: str) -> N
     o = db.get(oid)
     if o is not None:
         await archive_card(client, order_embed(o), "Заказ закрыт")
+        if status == "delivered":  # выполненный заказ — карточка и в Префектуру
+            channel = client.get_channel(prefecture_channel_id() or 0)
+            if channel is not None:
+                done = order_embed(o)
+                done.title = f"✅ Заказ выполнен · {done.title}"
+                try:
+                    await channel.send(embed=done, allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException:
+                    pass
     try:
         await thread.send(f"🔒 Заказ закрыт: {STATUSES[status][0]}. Ветка удалится через 15 минут "
                           "(копия карточки — в «Инвентариуме»).")
