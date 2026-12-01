@@ -294,6 +294,8 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
         await interaction.response.send_message("Заказ уже закрыт.", ephemeral=True)
         return
     user = interaction.user
+    db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_prev:{oid}", o["status"]))
+    db.conn.commit()
 
     if act == "cancel":
         if not can_cancel(user, o):
@@ -459,16 +461,74 @@ async def close_order_thread(client: discord.Client, oid: int, status: str) -> N
                 done = order_embed(o)
                 done.title = f"✅ Заказ выполнен · {done.title}"
                 try:
-                    await channel.send(embed=done, allowed_mentions=discord.AllowedMentions.none())
+                    m = await channel.send(embed=done, allowed_mentions=discord.AllowedMentions.none())
+                    db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_done:{oid}", str(m.id)))
+                    db.conn.commit()
                 except discord.HTTPException:
                     pass
     try:
+        view = discord.ui.View(timeout=None)
+        view.add_item(OrderRestore(oid))
         await thread.send(f"🔒 Заказ закрыт: {STATUSES[status][0]}. Ветка удалится через 15 минут "
-                          "(копия карточки — в «Инвентариуме»).")
+                          "(копия карточки — в «Инвентариуме»). Нажали случайно — жмите «Вернуть».", view=view)
         await thread.edit(locked=True)
     except discord.HTTPException:
         pass
     later_channel(thread.id, 15 * 60)
+
+
+class OrderRestore(discord.ui.DynamicItem[discord.ui.Button], template=r"ordr:(?P<oid>[0-9]+)"):
+    """«↩️ Вернуть» — отменить случайное закрытие заказа (пока ветка не удалена)."""
+
+    def __init__(self, oid: int) -> None:
+        super().__init__(discord.ui.Button(label="Вернуть", emoji="↩️", style=discord.ButtonStyle.primary,
+                                           custom_id=f"ordr:{oid}"))
+        self.oid = oid
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match, /):
+        return cls(int(match["oid"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await restore_order(interaction, self.oid)
+
+
+async def restore_order(interaction: discord.Interaction, oid: int) -> None:
+    o = db.get(oid)
+    if o is None or o["status"] in OPEN:
+        await interaction.response.send_message("Заказ уже открыт.", ephemeral=True)
+        return
+    user = interaction.user
+    if not (user.id == o["author_id"] or user.id in db.takers(oid) or is_officer(user)):
+        await no_rights(interaction, "⛔ Вернуть заказ может заказчик, исполнитель или офицер.")
+        return
+    row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (f"order_prev:{oid}",)).fetchone()
+    prev = row[0] if row and row[0] in OPEN else ("taken" if db.takers(oid) else "new")
+    db.set(oid, status=prev)
+    db.log(oid, user.id, "restored")
+    from cogs.janitor import cancel_later_channel
+    thread = interaction.channel
+    if isinstance(thread, discord.Thread):
+        cancel_later_channel(thread.id)
+        try:
+            await thread.edit(archived=False, locked=False)
+        except discord.HTTPException:
+            pass
+    done = db.conn.execute("SELECT value FROM meta WHERE key = ?", (f"order_done:{oid}",)).fetchone()
+    if done:  # убрать «Заказ выполнен» из Префектуры
+        channel = interaction.client.get_channel(prefecture_channel_id() or 0)
+        if channel is not None:
+            try:
+                await channel.get_partial_message(int(done[0])).delete()
+            except discord.HTTPException:
+                pass
+        db.conn.execute("DELETE FROM meta WHERE key = ?", (f"order_done:{oid}",))
+        db.conn.commit()
+    await interaction.response.edit_message(content=f"↩️ {user.mention} вернул заказ — этап: {STATUSES[prev][0]}.",
+                                            view=None)
+    o = db.get(oid)
+    await refresh_order_card(interaction.client, o)
+    schedule_orders_list(interaction.client)
 
 
 async def dm(client: discord.Client, user_id: int, text: str) -> None:
@@ -1415,6 +1475,6 @@ async def setup(bot: commands.Bot) -> None:
     global db, mpf
     db = DB(DB_PATH)
     mpf = MpfDB(db.conn)
-    bot.add_dynamic_items(OrderButton, MpfButton)
+    bot.add_dynamic_items(OrderButton, MpfButton, OrderRestore)
     bot.add_view(PrefecturePanel())
     await bot.add_cog(Prefecture(bot))

@@ -224,6 +224,11 @@ def later_channel(channel_id: int, seconds: int) -> None:
     _save(items)
 
 
+def cancel_later_channel(channel_id: int) -> None:
+    """Отменить запланированное удаление ветки."""
+    _save([it for it in _load() if not (it[0] == channel_id and it[1] == 0)])
+
+
 async def archive_card(client: discord.Client, embed: discord.Embed, title: str) -> None:
     """Резервная копия карточки (заказа, склада) — в «Инвентариум»."""
     if not config.AUDIT_CHANNEL_ID:
