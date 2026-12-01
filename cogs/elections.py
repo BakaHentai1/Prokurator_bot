@@ -37,7 +37,7 @@ PRESETS = {
 }
 NOMINEES = {
     "legion": "все легионеры",
-    "senior": "только старше легионера",
+    "senior": "только офицеры (Центурион и выше)",
 }
 
 PHASES = {
@@ -170,8 +170,8 @@ def can_take_part(member: discord.abc.User, e: dict) -> bool:
 
 
 def senior_roles() -> set[int]:
-    """Все звания старше легионера."""
-    return legion_roles() - {config.MEMBER_ROLE_ID}
+    """Офицеры: Центурион и выше (Легионер и Фабрум не выдвигаются)."""
+    return legion_roles() - {config.MEMBER_ROLE_ID, config.FABRUM_ROLE_ID}
 
 
 def can_nominate(member: discord.abc.User, e: dict) -> bool:
