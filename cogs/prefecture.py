@@ -717,7 +717,7 @@ async def repost_orders_list(client: discord.Client) -> None:
 
 
 ORDER_ACTIONS = {
-    "join": "📥 Получить заказ",
+    "join": "📋 Списки",
     "open": "📋 Заказы",
     "take": "🙋 Взять заказ",
     "next": "⏩ Следующий этап",
@@ -899,7 +899,7 @@ async def ask_order(interaction: discord.Interaction, act: str) -> None:
         except Exception:
             vehicles = []
         if items or vehicles:
-            await interaction.response.send_message("**📥 Получить заказ** — выберите заказы (и технику):",
+            await interaction.response.send_message("**📋 Списки** — выберите заказы и технику, бот добавит вас в их ветки:",
                                                     view=OrderPickView(act, items[:13], vehicles), ephemeral=True)
             return
     if not items:
@@ -1241,7 +1241,7 @@ def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏭 ПРЕФЕКТУРА",
         description="Заказы и техника (суперфтанки, эсминцы…): у каждого своя ветка, списки — ниже.\n"
-                    "📥 «Получить заказ» — выберите заказ, и бот добавит вас в его ветку.",
+                    "📋 «Списки» — выберите заказ или технику, и бот добавит вас в ветку.",
         color=discord.Color.orange(),
     )
 
