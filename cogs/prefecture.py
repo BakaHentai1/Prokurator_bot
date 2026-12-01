@@ -524,16 +524,17 @@ class OrderSetupView(discord.ui.View):
         oid = db.create(self.draft)
         o = db.get(oid)
         db.log(oid, interaction.user.id, "new")
-        if o["priority"] == "urgent" and config.FABRUM_ROLE_ID:
-            try:
-                from cogs.janitor import later
-                first = o["items"].splitlines()[0][:100]
-                later(await interaction.channel.send(
-                    f"<@&{config.FABRUM_ROLE_ID}> 🔴 срочный заказ №{oid}: {first}",
-                    allowed_mentions=discord.AllowedMentions(roles=True)), 6 * 3600)
-            except discord.HTTPException:
-                pass
         await create_order_thread(interaction.client, o, interaction.channel)
+        tid = order_thread_id(oid)
+        if o["priority"] == "urgent" and config.FABRUM_ROLE_ID and tid:
+            # срочный — зовём Фабрумов в ветку (в общий чат ничего не пишем)
+            thread = interaction.client.get_channel(tid)
+            if thread is not None:
+                try:
+                    await thread.send(f"🔴 Срочный заказ! <@&{config.FABRUM_ROLE_ID}>",
+                                      allowed_mentions=discord.AllowedMentions(roles=True))
+                except discord.HTTPException:
+                    pass
         schedule_orders_list(interaction.client)
         tid = order_thread_id(oid)
         link = f" Ветка заказа: <#{tid}>" if tid else ""
@@ -1033,8 +1034,8 @@ class Prefecture(commands.Cog):
         channel = self.bot.get_channel(cid) if cid else None
         if channel is None:
             return
-        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'orders_cards_removed'").fetchone():
-            for o in db.open_orders():
+        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'orders_cards_removed2'").fetchone():
+            for o in [dict(r) for r in db.conn.execute("SELECT * FROM orders WHERE message_id IS NOT NULL")]:
                 if o["message_id"]:
                     ch = self.bot.get_channel(o["channel_id"])
                     if ch is not None:
@@ -1044,7 +1045,7 @@ class Prefecture(commands.Cog):
                             pass
                         await asyncio.sleep(0.7)
                     db.conn.execute("UPDATE orders SET message_id = NULL WHERE id = ?", (o["id"],))
-            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('orders_cards_removed', '1')")
+            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('orders_cards_removed2', '1')")
             db.conn.commit()
         try:
             from cogs.compact import prefecture_panel
