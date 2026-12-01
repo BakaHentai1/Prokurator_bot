@@ -164,22 +164,27 @@ def prefecture_channel_id() -> Optional[int]:
 
 # ---------- права ----------
 
+def is_prefect(member: discord.abc.User) -> bool:
+    """Префект — глава Префектуры: здесь у него права офицера. Роль ищется по названию «Префект»."""
+    return any("префект" in r.name.casefold() for r in getattr(member, "roles", []))
+
+
 def is_worker(member: discord.abc.User) -> bool:
-    """Фабрумы и офицеры (и администраторы)."""
+    """Фабрумы, Префект и офицеры (и администраторы)."""
     roles = set(officer_roles())
     for r in (config.FABRUM_ROLE_ID, config.PRINCEPS_ROLE_ID):
         if r:
             roles.add(r)
-    return is_admin(member) or has_any(member, roles)
+    return is_admin(member) or has_any(member, roles) or is_prefect(member)
 
 
 def is_officer(member: discord.abc.User) -> bool:
-    """Офицеры (Центурион и выше) и администраторы."""
-    return is_admin(member) or has_any(member, officer_roles())
+    """Офицеры (Центурион и выше), Префект и администраторы."""
+    return is_admin(member) or has_any(member, officer_roles()) or is_prefect(member)
 
 
 def can_cancel(member: discord.abc.User, o: dict) -> bool:
-    return member.id == o["author_id"] or is_admin(member) or has_any(member, officer_roles())
+    return member.id == o["author_id"] or is_officer(member)
 
 
 async def no_rights(interaction: discord.Interaction, text: str = "⛔ Это доступно Фабрумам и офицерам.") -> None:
