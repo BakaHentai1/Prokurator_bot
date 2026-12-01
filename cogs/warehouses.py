@@ -388,33 +388,28 @@ STATUS_DOTS = {"active": "🟢", "maintenance": "🟡", "moved": "🔵", "closed
 
 
 def card_embed(wh: dict) -> discord.Embed:
-    """Компактная карточка: 3–4 строки вместо таблицы полей."""
+    """Карточка склада: по строчке на каждое поле."""
     status, color = STATUSES.get(wh["status"], STATUSES["active"])
-    title = f"📦 №{wh['id']} · {wh['name']}"
-    if wh["category"] != "general":
-        title += " " + CATEGORIES[wh["category"]].split()[0]
-    lines = []
     place = wh["region"] + (f" / {wh['coords']}" if wh["coords"] else "")
-    lines.append(f"📍 {place} · 👤 <@{wh['owner_id']}>")
-    meta = []
-    if wh["purpose"]:
-        meta.append(f"🎯 {wh['purpose']}")
+    lines = [
+        f"🏷️ **Категория:** {CATEGORIES.get(wh['category'], wh['category'])}",
+        f"📍 **Место:** {place}",
+        f"👤 **Владелец:** <@{wh['owner_id']}>",
+    ]
     if wh["status"] != "active":
-        meta.append(status)
-    if meta:
-        lines.append(" · ".join(meta))
+        lines.append(f"📊 **Статус:** {status}")
     if wh["status"] != "closed":
         expires = expires_at(wh)
-        tail = (f"⚠️ срок истёк <t:{expires}:R>" if expires <= time.time()
-                else f"⏳ удалится <t:{expires}:R>")
-        lines.append(tail)
+        lines.append(f"⚠️ **Срок истёк** <t:{expires}:R>" if expires <= time.time()
+                     else f"⏳ **Удалится:** <t:{expires}:R>")
+        if wh["password"]:
+            lines.append(f"🔑 **Пароль:** ||{wh['password']}||")
+    if wh["purpose"]:
+        lines.append(f"🎯 {wh['purpose']}")
     if wh["comment"]:
         lines.append(f"💬 {wh['comment'][:200]}")
-    if wh["status"] != "closed" and wh["password"]:
-        lines.append(f"🔑 Пароль: ||{wh['password']}||")
-    e = discord.Embed(title=f"{STATUS_DOTS.get(wh['status'], '')} {title}", description="\n".join(lines),
-                      color=color)
-    return e
+    title = f"{STATUS_DOTS.get(wh['status'], '')} №{wh['id']} · {wh['name']}"
+    return discord.Embed(title=title, description="\n".join(lines), color=color)
 
 
 # Действия в меню «⋯ Ещё»
@@ -645,6 +640,7 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
                 await thread.edit(archived=False, locked=False)
             if thread.name != thread_name(wh):
                 await thread.edit(name=thread_name(wh))
+                drop_added_later(thread, delay=5)
             await add_command(thread, wh)
             card = _meta_get(f"wh_card:{wid}")
             if card:
@@ -1648,7 +1644,7 @@ def drop_added_later(thread, delay: int = 60) -> None:
         _cleanup_pending.discard(thread.id)
         try:
             async for m in thread.history(limit=50):
-                if m.type == discord.MessageType.recipient_add:
+                if m.type in (discord.MessageType.recipient_add, discord.MessageType.channel_name_change):
                     await m.delete()
                     await asyncio.sleep(0.5)
         except discord.HTTPException:
@@ -2061,8 +2057,8 @@ class Warehouses(commands.Cog):
             for action in ("search", "create", "password", "edit", "audit"):
                 db.grant(action, config.FABRUM_ROLE_ID)
             _meta_set("perm_fabrum_v2", "1")
-        if _meta_get("cards_v") != "13":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "13")
+        if _meta_get("cards_v") != "14":  # ветки и новые кнопки карточек (один раз после обновления)
+            _meta_set("cards_v", "14")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
