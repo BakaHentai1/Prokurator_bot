@@ -2065,12 +2065,26 @@ class Warehouses(commands.Cog):
                     await asyncio.sleep(1.5)
         channel = self.bot.get_channel(config.SECRETARIUM_CHANNEL_ID)
         if channel is not None:
+            def is_panel(m: discord.Message) -> bool:
+                return m.author.id == self.bot.user.id and any(
+                    getattr(c, "custom_id", None) in ("whp:menu", "whp:add")
+                    for r in m.components for c in getattr(r, "children", []))
             try:
+                found = False
                 for m in await channel.pins():
-                    if m.author.id == self.bot.user.id and any(
-                            getattr(c, "custom_id", None) == "whp:menu"
-                            for r in m.components for c in getattr(r, "children", [])):
+                    if is_panel(m):
                         await m.edit(embed=panel_embed(), view=panel_view())
+                        found = True
+                if not found:  # панель открепили — найти и закрепить снова, иначе выложить новую
+                    async for m in channel.history(limit=200):
+                        if is_panel(m):
+                            await m.edit(embed=panel_embed(), view=panel_view())
+                            await m.pin(reason="Панель Секретариума")
+                            found = True
+                            break
+                if not found:
+                    m = await channel.send(embed=panel_embed(), view=panel_view())
+                    await m.pin(reason="Панель Секретариума")
             except discord.HTTPException as e:
                 log.warning("Панель Секретариума не обновилась: %s", e)
         await update_lists(self.bot)

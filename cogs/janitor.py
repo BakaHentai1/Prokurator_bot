@@ -39,7 +39,8 @@ CLOSED_CARDS = [
 # Очередь хранится в файле — удаление не теряется и после перезапуска бота
 # (Discord позволяет удалить такое сообщение в течение 15 минут).
 
-EPHEMERAL_TTL = 10 * 60
+EPHEMERAL_TTL = 60          # скрытые ответы живут минуту (после каждого нажатия — заново)
+MODAL_TTL = 10 * 60         # пока открыто окно для ввода — сообщение под ним не трогаем
 TOKEN_LIFE = 15 * 60 - 30
 EPH_QUEUE = config.DATA_DIR / "ephemeral.json"
 _eph: dict[str, list] = {}  # "токен|сообщение" → [app_id, token, message, когда удалить, когда истекает токен]
@@ -65,14 +66,17 @@ def _eph_save() -> None:
         pass
 
 
-def forget_later(interaction: discord.Interaction, message: str | int = "@original") -> None:
-    """Поставить скрытое сообщение в очередь на удаление."""
+def forget_later(interaction: discord.Interaction, message: str | int = "@original", ttl: int = 0,
+                 message_id: int | None = None) -> None:
+    """Поставить скрытое сообщение в очередь на удаление. Одно сообщение — одна запись
+    (новое нажатие продлевает срок и обновляет токен)."""
     try:
         _eph_load()
         now = time.time()
-        _eph[f"{interaction.token[-12:]}|{message}"] = [
+        key = f"m{message_id}" if message_id else f"{interaction.token[-12:]}|{message}"
+        _eph[key] = [
             interaction.application_id, interaction.token, message,
-            now + EPHEMERAL_TTL, now + TOKEN_LIFE]
+            now + (ttl or EPHEMERAL_TTL), now + TOKEN_LIFE]
         _eph_save()
     except Exception:
         pass
@@ -81,13 +85,14 @@ def forget_later(interaction: discord.Interaction, message: str | int = "@origin
 _orig_send = discord.InteractionResponse.send_message
 _orig_edit = discord.InteractionResponse.edit_message
 _orig_defer = discord.InteractionResponse.defer
+_orig_modal = discord.InteractionResponse.send_modal
 _orig_webhook_send = discord.Webhook.send
 
 
 async def _send_message(self, *args, **kwargs):
     result = await _orig_send(self, *args, **kwargs)
     if kwargs.get("ephemeral") and kwargs.get("delete_after") is None:
-        forget_later(self._parent)
+        forget_later(self._parent, message_id=getattr(result, "message_id", None))
     return result
 
 
@@ -95,7 +100,15 @@ async def _edit_message(self, *args, **kwargs):
     result = await _orig_edit(self, *args, **kwargs)
     message = getattr(self._parent, "message", None)
     if message is not None and message.flags.ephemeral:
-        forget_later(self._parent)  # свежий токен — отсчёт заново
+        forget_later(self._parent, message_id=message.id)  # свежий токен — отсчёт заново
+    return result
+
+
+async def _send_modal(self, *args, **kwargs):
+    result = await _orig_modal(self, *args, **kwargs)
+    message = getattr(self._parent, "message", None)
+    if message is not None and message.flags.ephemeral:
+        forget_later(self._parent, ttl=MODAL_TTL, message_id=message.id)  # заполняет окно — не торопимся
     return result
 
 
@@ -173,6 +186,7 @@ def install() -> None:
     discord.InteractionResponse.send_message = _send_message
     discord.InteractionResponse.edit_message = _edit_message
     discord.InteractionResponse.defer = _defer
+    discord.InteractionResponse.send_modal = _send_modal
     discord.Webhook.send = _webhook_send
 
 
