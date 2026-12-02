@@ -33,7 +33,7 @@ STATUSES = {
     "taken": ("🙋 Взят", discord.Color.gold()),
     "production": ("🏭 В производстве", discord.Color.orange()),
     "shipped": ("🚚 Отправлен", discord.Color.teal()),
-    "delivered": ("✅ Доставлен", discord.Color.green()),
+    "delivered": ("✅ Выполнено", discord.Color.green()),
     "cancelled": ("🔒 Закрыт", discord.Color.dark_grey()),
 }
 PRIORITIES = {
@@ -272,7 +272,7 @@ def order_thread_name(o: dict) -> str:
     return f"{prio} {o['destination'] or '—'} — {first}"[:100]
 
 
-STAGE_CHOICES = ["taken", "production", "shipped", "delivered"]
+STAGE_CHOICES = ["taken", "production", "delivered"]
 
 
 def card_content(o: dict) -> str:
@@ -315,7 +315,7 @@ class OrderButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ord:(?P<
         await on_order_button(interaction, self.oid, self.act)
 
 
-FWD = {"new": "production", "taken": "production", "production": "shipped", "shipped": "delivered"}
+FWD = {"new": "production", "taken": "production", "production": "delivered", "shipped": "delivered"}
 BACK = {"production": "taken", "shipped": "production"}
 
 
