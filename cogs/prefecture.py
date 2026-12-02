@@ -1512,6 +1512,37 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
     в канале — закреплённая ссылка на ветку и оповещения."""
     from cogs.compact import prefecture_panel
     thread = await panel_thread(client)
+    if thread is not None and not db.conn.execute("SELECT 1 FROM meta WHERE key = 'panel_v3'").fetchone():
+        # старая ветка была открыта от сообщения — его не убрать из шапки. Пересоздаём ветку начисто.
+        starter = None
+        try:
+            starter = await channel.fetch_message(thread.id)
+        except discord.HTTPException:
+            pass
+        if starter is not None:
+            log.info("Префектура: пересоздаю ветку панели без стартового сообщения")
+            link = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_link'").fetchone()
+            if link:
+                try:
+                    await channel.get_partial_message(int(link[0])).delete()
+                except discord.HTTPException:
+                    pass
+            for obj in (thread, starter):
+                try:
+                    await obj.delete()
+                except discord.HTTPException as e:
+                    log.warning("Префектура: не удалил %s: %s", obj, e)
+            try:
+                from cogs import warehouses
+                warehouses.db.conn.execute("DELETE FROM meta WHERE key = ?", (f"list:{thread.id}",))
+                warehouses.db.conn.commit()
+            except Exception:
+                pass
+            db.conn.execute("DELETE FROM meta WHERE key IN ('panel_thread', 'panel_msg', 'panel_pinged', ?)",
+                            (f"orders_list:{thread.id}",))
+            thread = None
+        db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_v3', '1')")
+        db.conn.commit()
     if thread is not None:
         try:
             if thread.archived:
@@ -1553,7 +1584,9 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
     db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_thread', ?)", (str(thread.id),))
     db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_msg', ?)", (str(panel.id),))
     db.conn.execute("DELETE FROM meta WHERE key = 'panel_link'")
+    db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_v3', '1')")
     db.conn.commit()
+    log.info("Префектура: ветка панели создана (%s)", thread.id)
     await ensure_panel_link(client, channel, thread)
     await ping_panel_thread(client, thread)
     await move_lists_to_thread(client, channel)  # таблицы — в ветку, под панель
