@@ -34,7 +34,7 @@ STATUSES = {
     "production": ("🏭 В производстве", discord.Color.orange()),
     "shipped": ("🚚 Отправлен", discord.Color.teal()),
     "delivered": ("✅ Доставлен", discord.Color.green()),
-    "cancelled": ("🚫 Отменён", discord.Color.dark_grey()),
+    "cancelled": ("🔒 Закрыт", discord.Color.dark_grey()),
 }
 PRIORITIES = {
     "urgent": "🔴 Срочно",
@@ -320,13 +320,13 @@ BACK = {"production": "taken", "shipped": "production"}
 
 
 def order_view(o: dict) -> Optional[discord.ui.View]:
-    """Принять · Отказаться · Удалить, ниже — меню этапа."""
+    """Принять · Отказаться · Закрыть заказ, ниже — меню этапа."""
     if o["status"] not in OPEN:
         return None
     view = discord.ui.View(timeout=None)
     view.add_item(OrderButton(o["id"], "take", "Принять", "🙋", discord.ButtonStyle.success, 0))
     view.add_item(OrderButton(o["id"], "drop", "Отказаться", "↩️", discord.ButtonStyle.secondary, 0))
-    view.add_item(OrderButton(o["id"], "cancel", "Удалить", "🗑️", discord.ButtonStyle.danger, 0))
+    view.add_item(OrderButton(o["id"], "cancel", "Закрыть заказ", "🔒", discord.ButtonStyle.danger, 0))
     view.add_item(OrderStage(o["id"], o["status"]))
     return view
 
@@ -340,7 +340,7 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
 
     if act == "cancel":
         if not can_cancel(user, o):
-            await no_rights(interaction, "⛔ Отменить заказ может заказчик или офицер.")
+            await no_rights(interaction, "⛔ Закрыть заказ может заказчик или офицер.")
             return
         db.set(oid, status="cancelled")
         db.log(oid, user.id, "cancelled")
@@ -1642,8 +1642,8 @@ class Prefecture(commands.Cog):
             db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('orders_cards_removed2', '1')")
             db.conn.commit()
         await ensure_panel_thread(self.bot, channel)
-        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'order_cards_v3'").fetchone():
-            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('order_cards_v3', '1')")
+        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'order_cards_v4'").fetchone():
+            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('order_cards_v4', '1')")
             db.conn.commit()
             for o in db.open_orders():  # новые карточки в ветках заказов
                 await refresh_order_card(self.bot, o)
