@@ -1434,8 +1434,7 @@ class PrefecturePanel(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏭 ПРЕФЕКТУРА",
-        description="Заказы и техника (суперфтанки, эсминцы…): у каждого своя ветка, списки — ниже.\n"
-                    "📋 «Списки» — выберите заказ или технику, и бот добавит вас в ветку.",
+        description="Заказы и техника (суперфтанки, эсминцы…): у каждого своя ветка, списки — ниже.",
         color=discord.Color.orange(),
     )
 
