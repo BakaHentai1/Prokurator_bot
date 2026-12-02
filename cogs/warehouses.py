@@ -1664,7 +1664,8 @@ def picker_items(member: discord.abc.User, action: str) -> list[dict]:
         "pw": lambda w: w["status"] != "closed" and can(member, w, "password"),
         "delete": lambda w: can_delete(member, w),
         "open": lambda w: can_see(member, w),
-        "join": lambda w: w["status"] != "closed" and can_see(member, w),
+        "join": lambda w: w["status"] != "closed" and w["category"] != "vehicle"
+                          and (w["category"] != "personal" or can_see(member, w)),  # офицерские видны — проверка при выборе
         "screen": lambda w: w["status"] != "closed" and can(member, w, "edit"),
     }
     ok = checks[action]
@@ -1707,10 +1708,13 @@ def drop_added_later(thread, delay: int = 60) -> None:
 async def join_threads(interaction: discord.Interaction, wids: list[int]) -> None:
     """Добавить человека в ветки выбранных складов — они появятся у него слева."""
     await interaction.response.defer(ephemeral=True, thinking=True)
-    done, failed = [], []
+    done, failed, denied = [], [], []
     for wid in wids:
         wh = db.get(wid)
-        if wh is None or not can_see(interaction.user, wh):
+        if wh is None:
+            continue
+        if not can_see(interaction.user, wh):
+            denied.append(f"№{wid} {wh['name']}")
             continue
         thread = await _get_thread(interaction.client, thread_id(wid))
         if thread is None:
@@ -1724,7 +1728,9 @@ async def join_threads(interaction: discord.Interaction, wids: list[int]) -> Non
             done.append(f"<#{thread.id}>")
         except (discord.HTTPException, AttributeError):
             failed.append(f"№{wid}")
-    text = ("🔓 Доступ открыт: " + " ".join(done)) if done else "Не удалось открыть доступ."
+    text = ("🔓 Доступ открыт: " + " ".join(done)) if done else ("" if denied else "Не удалось открыть доступ.")
+    if denied:
+        text += ("\n" if text else "") + "⛔ Недостаточно прав: " + ", ".join(denied) + " — офицерский склад, только для офицеров."
     if failed:
         text += f"\n⚠️ Не вышло: {', '.join(failed)}"
     await interaction.followup.send(text, ephemeral=True)
@@ -1789,7 +1795,7 @@ class PanelView(discord.ui.View):
             return
         await interaction.response.send_modal(WarehouseForm(interaction.user, vehicle=True))
 
-    @discord.ui.button(label="Получить доступ", emoji="🔓", style=discord.ButtonStyle.primary, custom_id="whp:join")
+    @discord.ui.button(label="Доступ к складу", emoji="🔓", style=discord.ButtonStyle.primary, custom_id="whp:join")
     async def join_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.pick(interaction, "join")
 
@@ -1870,7 +1876,7 @@ def panel_view() -> discord.ui.View:
     view = PanelView()
     for item in list(view.children):
         if getattr(item, "custom_id", "") in ("whp:list", "whp:mine", "whp:refresh", "whp:delete",
-                                              "whp:vehicle", "whp:join", "whp:menu"):
+                                              "whp:vehicle", "whp:menu"):
             view.remove_item(item)
     return view
 
