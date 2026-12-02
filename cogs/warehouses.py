@@ -1095,12 +1095,16 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
             self.add_item(self.password)
         self.owner = discord.ui.UserSelect(default_values=[discord.Object(id=wh["owner_id"])], required=True)
         self.add_item(discord.ui.Label(text="Владелец", component=self.owner))
-        cats = allowed_categories(member, wh) if member is not None else [wh["category"]]
-        if wh["category"] not in cats:
-            cats = [wh["category"]] + cats
-        self.category = discord.ui.Select(options=[
-            discord.SelectOption(label=CATEGORIES[k], value=k, default=k == wh["category"]) for k in cats])
-        self.add_item(discord.ui.Label(text="Категория", component=self.category))
+        self.category = None
+        if wh["category"] != "vehicle":  # у техники категорию не меняют
+            cats = allowed_categories(member, wh) if member is not None else [wh["category"]]
+            if wh["category"] not in cats:
+                cats = [wh["category"]] + cats
+            self.category = discord.ui.Select(options=[
+                discord.SelectOption(label=CATEGORIES[k], value=k, default=k == wh["category"]) for k in cats])
+            self.add_item(discord.ui.Label(text="Категория", component=self.category))
+        if wh["category"] == "vehicle":
+            self.title = "Изменить технику"
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         wh = db.get(self.wid)
@@ -1122,7 +1126,7 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
                 db.update(wh["id"], password=self.password.value.strip())
                 await audit(interaction.client, user, wh, "password_change")
                 notes.append("пароль")
-        category = (self.category.values or [wh["category"]])[0]
+        category = ((self.category.values if self.category else None) or [wh["category"]])[0]
         if category != wh["category"] and category in allowed_categories(user, wh):
             db.update(wh["id"], category=category)
             await audit(interaction.client, user, wh, "category",
