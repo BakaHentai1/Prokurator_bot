@@ -1,0 +1,222 @@
+"""/права_ролей — раздать права ролям Легиона по уставу (с резервной копией и откатом).
+
+Принцепс, Сенатор — полный доступ (администратор).
+Консул — широкий доступ без админки: роли, кик, бан, тайм-аут, каналы, ветки, объявления.
+Легат — порядок: тайм-аут, кик, сообщения, ветки, ники, голос, журнал.
+Патриций — приоритет, видит все каналы, кроме Сената и Инвентариума; управлять не может.
+Центурион — приоритет, без модерации. Фабрум и Легионер — обычные права.
+Префект — роль удаляется.
+"""
+import json
+import logging
+from typing import Optional
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+import config
+
+log = logging.getLogger(__name__)
+BACKUP = config.DATA_DIR / "roles_backup.json"
+
+P = discord.Permissions
+BASE = P(view_channel=True, send_messages=True, read_message_history=True, embed_links=True, attach_files=True,
+         add_reactions=True, use_external_emojis=True, use_external_stickers=True, connect=True, speak=True,
+         stream=True, use_voice_activation=True, use_application_commands=True, create_public_threads=True,
+         send_messages_in_threads=True, change_nickname=True, use_embedded_activities=True,
+         send_voice_messages=True, create_instant_invite=True)
+
+
+def _plus(base: discord.Permissions, **kw) -> discord.Permissions:
+    p = P(base.value)
+    p.update(**kw)
+    return p
+
+
+PRIORITY = _plus(BASE, priority_speaker=True, create_private_threads=True, create_events=True)
+LEGATE = _plus(PRIORITY, moderate_members=True, kick_members=True, manage_messages=True, manage_threads=True,
+               manage_nicknames=True, mute_members=True, deafen_members=True, move_members=True,
+               view_audit_log=True, manage_events=True, mention_everyone=True)
+CONSUL = _plus(LEGATE, ban_members=True, manage_roles=True, manage_channels=True,
+               manage_expressions=True, create_expressions=True)
+ADMIN = P(administrator=True)
+
+# (ключ, подпись, как найти роль, права)
+PLAN = [
+    ("princeps", "👑 Принцепс", lambda g: g.get_role(config.PRINCEPS_ROLE_ID or 0), ADMIN, "полный доступ"),
+    ("senate", "🏛️ Сенатор", lambda g: g.get_role(config.SENATE_ROLE_ID or 0), ADMIN, "полный доступ"),
+    ("consul", "⚜️ Консул", lambda g: g.get_role(config.CONSUL_ROLE_ID or 0), CONSUL,
+     "роли, кик, бан, тайм-аут, каналы, объявления — без админки"),
+    ("legate", "🦅 Легат", lambda g: g.get_role(config.LEGATE_ROLE_ID or 0), LEGATE,
+     "тайм-аут, кик, чистка сообщений, ветки, ники, голос, заявки"),
+    ("patrician", "🟣 Патриций", lambda g: _by_name(g, "патриц"), PRIORITY,
+     "приоритет; видит все каналы, кроме Сената и Инвентариума"),
+    ("centurion", "🛡️ Центурион", lambda g: g.get_role(config.CENTURION_ROLE_ID or 0), PRIORITY,
+     "приоритет, без модерации"),
+    ("fabrum", "🔧 Фабрум", lambda g: g.get_role(config.FABRUM_ROLE_ID or 0), BASE,
+     "обычные права + склады и пароли (через бота)"),
+    ("member", "⚔️ Легионер", lambda g: g.get_role(config.MEMBER_ROLE_ID or 0), BASE,
+     "обычные права, без офицерских каналов"),
+]
+
+
+def _by_name(guild: discord.Guild, part: str) -> Optional[discord.Role]:
+    for r in guild.roles:
+        if part in r.name.casefold():
+            return r
+    return None
+
+
+def _excluded(guild: discord.Guild) -> set[int]:
+    return {c for c in (config.SENATE_CHANNEL_ID, config.AUDIT_CHANNEL_ID) if c}
+
+
+def plan_embed(guild: discord.Guild) -> discord.Embed:
+    lines = []
+    for _, label, find, _, note in PLAN:
+        role = find(guild)
+        lines.append(f"{label} {role.mention if role else '— *роль не найдена*'}\n└ {note}")
+    pref = _by_name(guild, "префект")
+    lines.append(f"🗑️ Префект {pref.mention if pref else '— *роли уже нет*'}\n└ роль удаляется (без отката)")
+    e = discord.Embed(title="⚖️ Устав прав Легиона", description="\n\n".join(lines), color=discord.Color.gold())
+    e.set_footer(text="Перед применением бот сохранит текущие права — их можно вернуть кнопкой «Откатить».")
+    return e
+
+
+def _can_press(member: discord.abc.User) -> bool:
+    if not isinstance(member, discord.Member):
+        return False
+    return member.guild_permissions.administrator or member.id == member.guild.owner_id or any(
+        r.id == config.PRINCEPS_ROLE_ID for r in member.roles)
+
+
+async def apply_plan(guild: discord.Guild) -> list[str]:
+    report, backup = [], {"roles": {}, "overwrites": {}}
+    me = guild.me
+    for key, label, find, perms, _ in PLAN:
+        role = find(guild)
+        if role is None:
+            report.append(f"⚪ {label}: роль не найдена")
+            continue
+        if role >= me.top_role:
+            report.append(f"⛔ {label}: роль выше роли бота — поднимите бота в списке ролей")
+            continue
+        backup["roles"][str(role.id)] = role.permissions.value
+        try:
+            await role.edit(permissions=perms, reason="Устав прав Легиона")
+            report.append(f"✅ {label}")
+        except discord.Forbidden:
+            report.append(f"⛔ {label}: боту не хватает прав" + (" (нужен «Администратор»)" if perms.administrator else ""))
+        except discord.HTTPException as e:
+            report.append(f"⛔ {label}: {e}")
+    patrician = _by_name(guild, "патриц")
+    if patrician is not None and patrician < me.top_role:
+        skip, done, failed = _excluded(guild), 0, 0
+        for ch in guild.channels:
+            if ch.id in skip or getattr(ch, "category_id", None) in skip:
+                continue
+            ow = ch.overwrites_for(patrician)
+            backup["overwrites"][str(ch.id)] = [v.value for v in ow.pair()]
+            ow.update(view_channel=True, read_message_history=True, connect=True)
+            try:
+                await ch.set_permissions(patrician, overwrite=ow, reason="Патриции видят все каналы")
+                done += 1
+            except discord.HTTPException:
+                failed += 1
+        report.append(f"👁️ Патриции: открыто каналов — {done}" + (f", не удалось — {failed}" if failed else ""))
+    BACKUP.parent.mkdir(exist_ok=True)
+    BACKUP.write_text(json.dumps(backup), encoding="utf-8")
+    pref = _by_name(guild, "префект")
+    if pref is not None:
+        try:
+            await pref.delete(reason="Роль Префекта упразднена")
+            report.append("🗑️ Префект удалён")
+        except discord.HTTPException as e:
+            report.append(f"⛔ Префект не удалён: {e}")
+    return report
+
+
+async def rollback(guild: discord.Guild) -> list[str]:
+    try:
+        backup = json.loads(BACKUP.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ["Резервной копии нет."]
+    report = []
+    for rid, value in backup.get("roles", {}).items():
+        role = guild.get_role(int(rid))
+        if role is None:
+            continue
+        try:
+            await role.edit(permissions=P(value), reason="Откат устава прав")
+            report.append(f"↩️ {role.name}")
+        except discord.HTTPException as e:
+            report.append(f"⛔ {role.name}: {e}")
+    patrician = _by_name(guild, "патриц")
+    if patrician is not None:
+        n = 0
+        for cid, (allow, deny) in backup.get("overwrites", {}).items():
+            ch = guild.get_channel(int(cid))
+            if ch is None:
+                continue
+            ow = discord.PermissionOverwrite.from_pair(P(allow), P(deny))
+            try:
+                await ch.set_permissions(patrician, overwrite=None if ow.is_empty() else ow, reason="Откат")
+                n += 1
+            except discord.HTTPException:
+                pass
+        report.append(f"↩️ Патриции: каналов возвращено — {n}")
+    return report
+
+
+class _Guarded(discord.ui.View):
+    def __init__(self) -> None:
+        super().__init__(timeout=900)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not _can_press(interaction.user):
+            await interaction.response.send_message("Только Принцепс.", ephemeral=True)
+            return False
+        return True
+
+
+class PlanView(_Guarded):
+    @discord.ui.button(label="Применить", emoji="✅", style=discord.ButtonStyle.success)
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.edit_message(content="⏳ Раздаю права… (до минуты)", embed=None, view=None)
+        report = await apply_plan(interaction.guild)
+        await interaction.edit_original_response(content="**Готово:**\n" + "\n".join(report)[:1900],
+                                                 view=RollbackView())
+
+    @discord.ui.button(label="Отмена", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.edit_message(content="Отменено.", embed=None, view=None)
+
+
+class RollbackView(_Guarded):
+    @discord.ui.button(label="Откатить", emoji="↩️", style=discord.ButtonStyle.danger)
+    async def back(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.edit_message(content="⏳ Возвращаю прежние права…", view=None)
+        report = await rollback(interaction.guild)
+        await interaction.edit_original_response(content="**Откат:**\n" + "\n".join(report)[:1900])
+
+
+class RolesSetup(commands.Cog):
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    @app_commands.command(name="права_ролей", description="Раздать права ролям по уставу Легиона (с откатом)")
+    @app_commands.default_permissions(administrator=True)
+    async def roles(self, interaction: discord.Interaction) -> None:
+        if not _can_press(interaction.user):
+            await interaction.response.send_message("Только Принцепс.", ephemeral=True)
+            return
+        view = RollbackView() if BACKUP.exists() else None
+        await interaction.response.send_message(embed=plan_embed(interaction.guild), view=PlanView(),
+                                                ephemeral=True)
+        if view is not None:
+            await interaction.followup.send("Есть копия прежних прав — можно вернуть:", view=view, ephemeral=True)
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(RolesSetup(bot))

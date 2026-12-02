@@ -187,7 +187,7 @@ async def principia(client: discord.Client):
 def reviewer_mentions() -> str:
     """Старшие офицеры, которые выдают роли (проверяющие + Принцепс и Консулы)."""
     ids = []
-    for r in list(config.REVIEWER_ROLE_IDS) + [config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID]:
+    for r in list(config.REVIEWER_ROLE_IDS) + [config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID, config.CONSUL_ROLE_ID, config.LEGATE_ROLE_ID]:
         if r and r not in ids:
             ids.append(r)
     return " ".join(f"<@&{r}>" for r in ids)
@@ -444,7 +444,8 @@ def find_by_message(data: dict, message_id: int) -> tuple[str, dict] | tuple[Non
 def is_reviewer(member: discord.Member) -> bool:
     if member.guild_permissions.administrator:
         return True
-    return any(role.id in config.REVIEWER_ROLE_IDS for role in member.roles)
+    officers = {config.LEGATE_ROLE_ID, config.CONSUL_ROLE_ID, config.SENATE_ROLE_ID, config.PRINCEPS_ROLE_ID} - {0, None}
+    return any(role.id in config.REVIEWER_ROLE_IDS or role.id in officers for role in member.roles)
 
 
 def set_status(embed: discord.Embed, text: str, color: discord.Color) -> discord.Embed:
