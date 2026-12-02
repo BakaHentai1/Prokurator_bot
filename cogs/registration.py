@@ -207,10 +207,24 @@ KIND_ICON = {"member": "📜", "ally": "🤝", "warden": "🛡️"}
 async def application_thread(client: discord.Client, user: discord.abc.User, kind: str, nickname: str):
     """Закрытая ветка заявки в Форуме: видят только заявитель и офицеры, выдающие роли."""
     from cogs.forum import forum_channel
+    name = f"{KIND_ICON.get(kind, '🏛️')} {nickname or user.display_name}"[:90]
+    personal = _threads().get("personal", {}).get(str(user.id))
+    if personal:  # личная ветка новичка уже есть — анкета туда же
+        thread = client.get_channel(personal)
+        if thread is None:
+            try:
+                thread = await client.fetch_channel(personal)
+            except discord.HTTPException:
+                thread = None
+        if thread is not None:
+            try:
+                await thread.edit(name=name, archived=False, locked=False)
+            except discord.HTTPException:
+                pass
+            return thread
     forum = forum_channel(client)
     if forum is None:
         return None
-    name = f"{KIND_ICON.get(kind, '📜')} {nickname or user.display_name}"[:90]
     try:
         thread = await forum.create_thread(name=name, type=discord.ChannelType.private_thread, invitable=False,
                                            auto_archive_duration=10080, reason="Заявка")
@@ -218,7 +232,25 @@ async def application_thread(client: discord.Client, user: discord.abc.User, kin
     except discord.HTTPException as e:
         log.error("Ветка заявки не создана: %s", e)
         return None
+    data = _threads()
+    data.setdefault("personal", {})[str(user.id)] = thread.id
+    _save_threads(data)
     return thread
+
+
+async def drop_personal_thread(client: discord.Client, user_id: int) -> None:
+    data = _threads()
+    tid = data.get("personal", {}).pop(str(user_id), None)
+    if tid is None:
+        return
+    _save_threads(data)
+    thread = client.get_channel(tid)
+    try:
+        if thread is None:
+            thread = await client.fetch_channel(tid)
+        await thread.delete()
+    except discord.HTTPException:
+        pass
 
 
 async def close_app_thread(client: discord.Client, thread, embed: discord.Embed, text: str) -> None:
@@ -229,6 +261,11 @@ async def close_app_thread(client: discord.Client, thread, embed: discord.Embed,
         await thread.send(f"{text}\n🔒 Ветка закроется через час.", allowed_mentions=discord.AllowedMentions.none())
     except discord.HTTPException:
         pass
+    data = _threads()
+    personal = data.get("personal", {})
+    for uid in [u for u, t in personal.items() if t == thread.id]:
+        personal.pop(uid)
+    _save_threads(data)
     try:
         from cogs.janitor import archive_card, later_channel
         await archive_card(client, embed, "Заявка")
@@ -768,11 +805,11 @@ class Registration(commands.Cog):
             dm_view,
         ):
             log.info("Не удалось написать в личку %s: личка закрыта", member)
-        from cogs.forum import forum_channel
-        where = forum_channel(self.bot) or channel
+        # приветствие — в личной закрытой ветке: видят только новичок и офицеры (право «Управлять ветками»)
+        where = await application_thread(self.bot, member, "new", member.display_name) or channel
         go = discord.ui.View()
         go.add_item(discord.ui.Button(label="Регистратум", emoji="🏛️", url=channel.jump_url))
-        try:  # коротко — в Форуме, со ссылкой на ветку Регистратума
+        try:
             greeting = await where.send(
                 f"🏛️ Ave, {member.mention}! Приветствуем тебя, воин. Назови себя — "
                 "пройди Регистратум, чтобы получить роль на сервере.",
@@ -788,6 +825,9 @@ class Registration(commands.Cog):
         """Человек ушёл с сервера — убираем его приветствие."""
         if member.guild.id == config.GUILD_ID:
             await delete_greeting(self.bot, member.id)
+            app = load_data().get(str(member.id))
+            if not app or app.get("status") != "pending":
+                await drop_personal_thread(self.bot, member.id)  # ушёл, не подав анкету — ветку убрать
 
     @app_commands.command(name="регистратум", description="Опубликовать панель подачи заявок в Регистратуме")
     @app_commands.default_permissions(administrator=True)
