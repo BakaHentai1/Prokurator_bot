@@ -6,7 +6,8 @@
    Зов удаляется, когда человек подал заявку или ушёл с сервера.
 1. /регистратум — пересоздать ветку с меню.
 2. Новичок жмёт кнопку и заполняет анкету.
-3. Анкета уходит в ветку «Принципия» в Сенате с кнопками «Принять» / «Отклонить».
+3. На каждую анкету — закрытая ветка в Форуме (заявитель + проверяющие) с кнопками «Принять» / «Отклонить».
+   После решения ветка закрывается и удаляется через час, копия карточки — в Инвентариум.
 4. Решение принимает человек с ролью рецензента. При принятии бот выдаёт роль
    легионера и пишет новичку в личку; при отказе — сообщает причину.
 """
@@ -120,6 +121,9 @@ async def registratum(client: discord.Client, create: bool = True):
     thread = await _get_thread(client, "registratum")
     if thread is not None or not create:
         return thread or client.get_channel(config.REGISTRATUM_CHANNEL_ID)
+    data = _threads()
+    if data.pop("link", None):
+        _save_threads(data)
     from cogs.forum import forum_channel
     forum = forum_channel(client)
     if forum is None:
@@ -146,6 +150,7 @@ async def registratum(client: discord.Client, create: bool = True):
     data = _threads()
     data["registratum"] = thread.id
     _save_threads(data)
+    await ensure_forum_link(client, thread)
     return thread
 
 
@@ -176,6 +181,98 @@ async def principia(client: discord.Client):
     data["principia"] = thread.id
     _save_threads(data)
     return thread
+
+
+async def drop_principia(client: discord.Client) -> None:
+    """Ветка «Принципия» больше не нужна — заявки живут в своих ветках. Удаляем, если в ней нет ждущих анкет."""
+    data = _threads()
+    if not data.get("principia"):
+        return
+    if any(a.get("status") == "pending" and not a.get("thread_id") for a in load_data().values()):
+        return  # старые анкеты ещё ждут решения — подождём
+    thread = await _get_thread(client, "principia")
+    if thread is not None:
+        try:
+            await thread.delete()
+        except discord.HTTPException as e:
+            log.warning("Принципия не удалена: %s", e)
+            return
+    data.pop("principia", None)
+    _save_threads(data)
+
+
+KIND_ICON = {"member": "📜", "ally": "🤝", "warden": "🛡️"}
+
+
+async def application_thread(client: discord.Client, user: discord.abc.User, kind: str, nickname: str):
+    """Закрытая ветка заявки в Форуме: видят только заявитель и офицеры, выдающие роли."""
+    from cogs.forum import forum_channel
+    forum = forum_channel(client)
+    if forum is None:
+        return None
+    name = f"{KIND_ICON.get(kind, '📜')} {nickname or user.display_name}"[:90]
+    try:
+        thread = await forum.create_thread(name=name, type=discord.ChannelType.private_thread, invitable=False,
+                                           auto_archive_duration=10080, reason="Заявка")
+        await thread.add_user(user)
+    except discord.HTTPException as e:
+        log.error("Ветка заявки не создана: %s", e)
+        return None
+    return thread
+
+
+async def close_app_thread(client: discord.Client, thread, embed: discord.Embed, text: str) -> None:
+    """После решения: итог в ветку, копия в Инвентариум, ветка закрывается и удаляется через час."""
+    if not isinstance(thread, discord.Thread) or thread.type != discord.ChannelType.private_thread:
+        return  # только личные ветки заявок
+    try:
+        await thread.send(f"{text}\n🔒 Ветка закроется через час.", allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException:
+        pass
+    try:
+        from cogs.janitor import archive_card, later_channel
+        await archive_card(client, embed, "Заявка")
+        later_channel(thread.id, 3600)
+    except Exception:
+        log.exception("Архив заявки")
+    try:
+        await thread.edit(locked=True)
+    except discord.HTTPException:
+        pass
+
+
+async def ensure_forum_link(client: discord.Client, thread: discord.Thread) -> None:
+    """В Форуме — закреплённое сообщение со ссылкой на ветку Регистратума."""
+    from cogs.forum import forum_channel
+    forum = forum_channel(client)
+    if forum is None:
+        return
+    view = discord.ui.View()
+    view.add_item(discord.ui.Button(label="Пройти регистрацию", emoji="🏛️", url=thread.jump_url))
+    embed = discord.Embed(title="🏛️ Регистратум", color=discord.Color.dark_red(),
+                          description="Только прибыл? Пройди регистрацию — вступи в Легион, "
+                                      "или назовись союзником либо варденом.")
+    data = _threads()
+    if data.get("link"):
+        try:
+            await forum.get_partial_message(data["link"]).edit(embed=embed, view=view)
+            return
+        except discord.NotFound:
+            pass
+        except discord.HTTPException:
+            return
+    try:
+        msg = await forum.send(embed=embed, view=view)
+        await msg.pin(reason="Ссылка на Регистратум")
+        async for m in forum.history(limit=5):
+            if m.author.id == client.user.id and m.type == discord.MessageType.pins_add:
+                await m.delete()
+    except discord.HTTPException as e:
+        log.warning("Ссылка на Регистратум: %s", e)
+        return
+    data = _threads()
+    data["link"] = msg.id
+    _save_threads(data)
 
 
 def remember_greeting(user_id: int, message: discord.Message) -> None:
@@ -254,15 +351,15 @@ async def submit_application(
     """Публикует анкету в канале анкет с кнопками «Принять» / «Отклонить»."""
     await interaction.response.defer(ephemeral=True, thinking=True)
     user = interaction.user
-    try:
-        channel = await principia(interaction.client)
-    except discord.HTTPException:
-        channel = None
+    channel = await application_thread(interaction.client, user, kind, nickname)
+    if channel is None:  # нет Форума — по-старому
+        try:
+            channel = await principia(interaction.client)
+        except discord.HTTPException:
+            channel = None
     if channel is None:
-        log.error("Не найдено, куда слать анкеты (Сенат / канал анкет)")
-        await interaction.followup.send(
-            "Не удалось отправить анкету: Принципия не найдена. Сообщите офицерам.", ephemeral=True
-        )
+        log.error("Не найдено, куда слать анкеты")
+        await interaction.followup.send("Не удалось отправить анкету. Сообщите офицерам.", ephemeral=True)
         return
 
     embed = discord.Embed(
@@ -277,8 +374,13 @@ async def submit_application(
     embed.add_field(name=STATUS_FIELD, value=STATUS_PENDING, inline=False)
     embed.set_footer(text=f"ID заявителя: {user.id}")
 
-    try:
-        message = await channel.send(embed=embed, view=ReviewView())
+    reviewers = " ".join(f"<@&{r}>" for r in config.REVIEWER_ROLE_IDS if r)
+    content = f"{user.mention}, твоя анкета здесь. Офицеры ответят в этой ветке." + (
+        f"\n{reviewers} — новая заявка." if reviewers else "")
+    try:  # упоминание ролей добавляет проверяющих в закрытую ветку
+        message = await channel.send(content=content if isinstance(channel, discord.Thread) else None,
+                                     embed=embed, view=ReviewView(),
+                                     allowed_mentions=discord.AllowedMentions(users=True, roles=True))
     except discord.Forbidden:
         log.error("Нет прав писать в канал анкет")
         await interaction.followup.send(
@@ -291,6 +393,7 @@ async def submit_application(
         "status": "pending",
         "kind": kind,
         "message_id": message.id,
+        "thread_id": channel.id if isinstance(channel, discord.Thread) else None,
         "nickname": nickname,
         "submitted_at": datetime.now(timezone.utc).isoformat(),
         "fields": {name: value for name, value, _ in fields if value},
@@ -305,8 +408,7 @@ async def submit_application(
     await delete_greeting(interaction.client, user.id)
 
     await interaction.followup.send(
-        "✅ Анкета отправлена! Офицеры Легиона рассмотрят её и ответят вам в личные сообщения. "
-        "Пожалуйста, не закрывайте личку от участников сервера.",
+        f"✅ Анкета отправлена — {channel.mention}. Офицеры ответят там и в личные сообщения.",
         ephemeral=True,
     )
 
@@ -502,6 +604,8 @@ class RejectModal(discord.ui.Modal, title="Отклонение заявки"):
             COLOR_REJECTED,
         )
         await self.message.edit(embed=embed, view=None)
+        await close_app_thread(interaction.client, self.message.channel, embed,
+                               f"❌ Заявка отклонена — {interaction.user.mention}. Причина: {reason}")
 
         delivered = False
         try:
@@ -558,6 +662,7 @@ class ReviewView(discord.ui.View):
             save_data(data)
             embed = set_status(interaction.message.embeds[0], "🚪 Заявитель покинул сервер", COLOR_REJECTED)
             await interaction.edit_original_response(embed=embed, view=None)
+            await close_app_thread(interaction.client, interaction.channel, embed, "🚪 Заявитель покинул сервер.")
             return
 
         kind = app.get("kind", "member")
@@ -594,6 +699,8 @@ class ReviewView(discord.ui.View):
 
         embed = set_status(interaction.message.embeds[0], status, COLOR_APPROVED)
         await interaction.edit_original_response(embed=embed, view=None)
+        await close_app_thread(interaction.client, interaction.channel, embed,
+                               f"✅ Заявка принята — {interaction.user.mention}. Ave, {member.mention}!")
         log.info("Заявка %s принята (%s)", applicant_id, interaction.user)
 
         if kind == "member":
@@ -700,8 +807,10 @@ class Registration(commands.Cog):
             return
         self._started = True
         try:
-            await registratum(self.bot)
-            await principia(self.bot)
+            thread = await registratum(self.bot)
+            if isinstance(thread, discord.Thread):
+                await ensure_forum_link(self.bot, thread)
+            await drop_principia(self.bot)
         except Exception:
             log.exception("Ветки Регистратума / Принципии")
 
