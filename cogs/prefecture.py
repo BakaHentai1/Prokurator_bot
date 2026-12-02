@@ -652,8 +652,10 @@ class OrderForm(discord.ui.Modal, title="Новый производственн
                 ws.sort(key=lambda w: (w["region"].casefold(), w["name"].casefold()))
                 for w in ws[:25]:
                     place = w["region"] + (f" / {w['coords']}" if w["coords"] else "")
+                    cat = warehouses.CATEGORIES.get(w["category"], "")
+                    icon, kind = (cat.split(" ", 1) + [""])[:2] if cat else ("📦", "")
                     options.append(discord.SelectOption(label=f"№{w['id']} {w['name']}"[:100], value=str(w["id"]),
-                                                        description=place[:100]))
+                                                        emoji=icon, description=f"{kind} · {place}"[:100]))
         except Exception:
             options = []
         if options:
