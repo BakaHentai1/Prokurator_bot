@@ -398,7 +398,8 @@ def card_embed(wh: dict) -> discord.Embed:
     if not closed and wh["password"]:
         lines.append(f"🔑 **Пароль:** ||{wh['password']}||")
     lines.append(f"👤 **Владелец:** <@{wh['owner_id']}>")
-    lines.append(f"🏷️ **Категория:** {CATEGORIES.get(wh['category'], wh['category'])}")
+    if wh["category"] != "vehicle":  # у техники категория очевидна
+        lines.append(f"🏷️ **Категория:** {CATEGORIES.get(wh['category'], wh['category'])}")
     if wh["status"] != "active":
         lines.append(f"📊 **Статус:** {status}")
     if not closed:
