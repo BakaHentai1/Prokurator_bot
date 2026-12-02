@@ -121,8 +121,9 @@ async def registratum(client: discord.Client, create: bool = True):
     if thread is not None or not create:
         return thread or client.get_channel(config.REGISTRATUM_CHANNEL_ID)
     data = _threads()
-    if data.pop("link", None):
-        _save_threads(data)
+    for k in ("link", "arrivals", "reg_pinged"):
+        data.pop(k, None)
+    _save_threads(data)
     from cogs.forum import forum_channel
     forum = forum_channel(client)
     if forum is None:
@@ -190,6 +191,109 @@ def reviewer_mentions() -> str:
         if r and r not in ids:
             ids.append(r)
     return " ".join(f"<@&{r}>" for r in ids)
+
+
+def is_senior(member) -> bool:
+    if not isinstance(member, discord.Member):
+        return False
+    return is_reviewer(member) or any(r.id in (config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID) for r in member.roles)
+
+
+def arrivals_embed(guild: discord.Guild) -> discord.Embed:
+    data = load_data()
+    people = sorted((m for m in guild.members if not m.bot and m.joined_at),
+                    key=lambda m: m.joined_at, reverse=True)[:10]
+    mark = {"pending": "⏳ ждёт решения", "approved": "✅ принят", "rejected": "❌ отклонён", "left": "🚪 ушёл"}
+    lines = []
+    for m in people:
+        app = data.get(str(m.id))
+        status = mark.get(app.get("status"), "—") if app else "📭 без анкеты"
+        nick = f" · {app['nickname']}" if app and app.get("nickname") else ""
+        lines.append(f"{m.mention}{nick} — <t:{int(m.joined_at.timestamp())}:R> · {status}")
+    return discord.Embed(title="📋 Последние новоприбывшие", description="\n".join(lines) or "Пока никого.",
+                         color=discord.Color.dark_red())
+
+
+class ArrivalsView(discord.ui.View):
+    """Кнопка в ветке Регистратума: таблицу видит только нажавший офицер."""
+
+    def __init__(self) -> None:
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Новоприбывшие (офицерам)", emoji="📋", style=discord.ButtonStyle.secondary,
+                       custom_id="prok:arrivals")
+    async def show(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not is_senior(interaction.user):
+            await interaction.response.send_message("Список видят только старшие офицеры.", ephemeral=True)
+            return
+        await interaction.response.send_message(embed=arrivals_embed(interaction.guild), ephemeral=True)
+
+
+async def setup_registratum_extras(client: discord.Client, thread: discord.Thread) -> None:
+    """Один раз: кнопка «Новоприбывшие» под меню и пинг старших (чтобы ветка была у них в списке)."""
+    data = _threads()
+    if not data.get("arrivals"):
+        try:
+            msg = await thread.send("🎖️ Для старших офицеров:", view=ArrivalsView())
+            data["arrivals"] = msg.id
+        except discord.HTTPException as e:
+            log.warning("Кнопка новоприбывших: %s", e)
+    if not data.get("reg_pinged") and reviewer_mentions():
+        try:
+            ping = await thread.send(f"🏛️ {reviewer_mentions()} — Регистратум: здесь встречают новичков.",
+                                     allowed_mentions=discord.AllowedMentions(roles=True))
+            from cogs.janitor import later
+            later(ping, 60)
+            data["reg_pinged"] = 1
+        except discord.HTTPException as e:
+            log.warning("Пинг в Регистратуме: %s", e)
+    _save_threads(data)
+
+
+async def move_pending_to_principia(client: discord.Client, thread: discord.Thread) -> None:
+    """Ждущие анкеты из старого канала анкет — в ветку Принципии."""
+    data = load_data()
+    old = client.get_channel(config.FORMS_CHANNEL_ID) if config.FORMS_CHANNEL_ID else None
+    changed = False
+    for uid, app in data.items():
+        if app.get("status") != "pending" or app.get("principia") == thread.id or not app.get("message_id"):
+            continue
+        try:
+            await thread.fetch_message(app["message_id"])
+            app["principia"] = thread.id  # уже здесь
+            changed = True
+            continue
+        except discord.HTTPException:
+            pass
+        embed, old_msg = None, None
+        if old is not None:
+            try:
+                old_msg = await old.fetch_message(app["message_id"])
+                embed = old_msg.embeds[0] if old_msg.embeds else None
+            except discord.HTTPException:
+                pass
+        if embed is None:
+            embed = discord.Embed(title="📜 Заявка", description=f"<@{uid}>", color=COLOR_PENDING)
+            for name, value in (app.get("fields") or {}).items():
+                embed.add_field(name=name, value=str(value)[:1024] or "—", inline=True)
+            embed.add_field(name=STATUS_FIELD, value=STATUS_PENDING, inline=False)
+            embed.set_footer(text=f"ID заявителя: {uid}")
+        try:
+            msg = await thread.send(embed=embed, view=ReviewView())
+        except discord.HTTPException as e:
+            log.warning("Перенос анкеты %s: %s", uid, e)
+            continue
+        if old_msg is not None:
+            try:
+                await old_msg.delete()
+            except discord.HTTPException:
+                pass
+        app["message_id"] = msg.id
+        app["principia"] = thread.id
+        changed = True
+        log.info("Анкета %s перенесена в Принципию", uid)
+    if changed:
+        save_data(data)
 
 
 KIND_ICON = {"member": "📜", "ally": "🤝", "warden": "🛡️"}
@@ -416,6 +520,7 @@ async def submit_application(
         "status": "pending",
         "kind": kind,
         "message_id": message.id,
+        "principia": channel.id,
         "nickname": nickname,
         "submitted_at": datetime.now(timezone.utc).isoformat(),
         "fields": {name: value for name, value, _ in fields if value},
@@ -837,7 +942,10 @@ class Registration(commands.Cog):
             thread = await registratum(self.bot)
             if isinstance(thread, discord.Thread):
                 await ensure_forum_link(self.bot, thread)
-            await principia(self.bot)
+                await setup_registratum_extras(self.bot, thread)
+            pr = await principia(self.bot)
+            if isinstance(pr, discord.Thread):
+                await move_pending_to_principia(self.bot, pr)
         except Exception:
             log.exception("Ветки Регистратума / Принципии")
 
@@ -852,5 +960,6 @@ class Registration(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     bot.add_view(RegistrationView())
+    bot.add_view(ArrivalsView())
     bot.add_view(ReviewView())
     await bot.add_cog(Registration(bot))
