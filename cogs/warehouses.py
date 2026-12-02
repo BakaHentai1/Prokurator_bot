@@ -769,11 +769,11 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
         for w in sorted(group, key=sort_key if cat != "personal" else lambda x: x["name"].casefold()):
             mark = STATUS_DOTS.get(w["status"], "")
             if cat == "personal":  # без места: его видят только владелец и командование в ветке
-                blocks.append(f"{mark}🔒 №{w['id']} {link(w)} · <@{w['owner_id']}> · {left_text(w)}")
+                blocks.append(f"{mark}🔒 №{w['id']} {link(w)} · {left_text(w)} · <@{w['owner_id']}>")
                 continue
             place = f"🗺️ {w['region']}" + (f" / {w['coords']}" if w["coords"] else "")
             shot = " 📷" if screen_path(w["id"]) else ""
-            blocks.append(f"{mark} №{w['id']} {link(w)}{shot} · {place} · <@{w['owner_id']}> · {left_text(w)}")
+            blocks.append(f"{mark} №{w['id']} {link(w)}{shot} · {place} · {left_text(w)} · <@{w['owner_id']}>")
     embeds, chunk = [], ""
     for line in blocks:
         if len(chunk) + len(line) + 1 > 3900:
