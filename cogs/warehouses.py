@@ -320,12 +320,41 @@ def allowed_categories(member: discord.abc.User, wh: Optional[dict] = None) -> l
     personal_ok = wh is None or is_owner(member, wh) or is_admin(member)
     if wh is not None and wh["category"] == "personal" and not personal_ok:
         return []  # личный склад может перевести только владелец
-    result = ["general", "vehicle"]
+    result = ["general"]  # технику создают отдельной кнопкой — склад в технику не превращается
     if has(member, "officer"):
         result.append("officer")
     if personal_ok:
         result.append("personal")
     return result
+
+
+async def category_access(client: discord.Client, old: str, wid: int) -> None:
+    """После смены категории (ветка осталась закрытой): личный → офицерский — позвать офицеров;
+    офицерский → личный — оставить в ветке только владельца."""
+    wh = db.get(wid)
+    if wh is None or old == wh["category"]:
+        return
+    thread = await _get_thread(client, thread_id(wid))
+    if thread is None or getattr(thread, "type", None) != discord.ChannelType.private_thread:
+        return
+    try:
+        if wh["category"] == "officer" and old == "personal":
+            from cogs.prefecture import fabrum_plus_mentions
+            mentions = fabrum_plus_mentions(thread.guild)
+            if config.FABRUM_ROLE_ID:
+                mentions = mentions.replace(f"<@&{config.FABRUM_ROLE_ID}>", "").strip()
+            if mentions:
+                ping = await thread.send(f"🎖️ Склад стал офицерским — {mentions}",
+                                         allowed_mentions=discord.AllowedMentions(roles=True))
+                from cogs.janitor import later
+                later(ping, 60)
+        elif wh["category"] == "personal" and old == "officer":
+            for m in await thread.fetch_members():
+                if m.id not in (wh["owner_id"], client.user.id):
+                    await thread.remove_user(discord.Object(id=m.id))
+                    await asyncio.sleep(0.3)
+    except discord.HTTPException as e:
+        log.warning("Доступ к ветке склада №%s после смены категории: %s", wid, e)
 
 
 async def deny(interaction: discord.Interaction, text: str = "⛔ Недостаточно прав для этого действия.") -> None:
@@ -1142,6 +1171,7 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
             await interaction.followup.send("Ничего не изменилось.", ephemeral=True)
             return
         error = await publish_card(interaction.client, wh["id"])
+        await category_access(interaction.client, wh["category"], wh["id"])
         if owner_changed:
             await hand_over_thread(interaction.client, db.get(wh["id"]), wh["owner_id"], new_owner)
         await interaction.followup.send(error or f"✅ Изменено: {', '.join(notes)}.", ephemeral=True)
@@ -1293,6 +1323,7 @@ class StatusView(discord.ui.View):
         await interaction.response.edit_message(content=f"✅ Категория: {CATEGORIES[new]}", view=None)
         await audit(interaction.client, interaction.user, wh, "category", f"{CATEGORIES[wh['category']]} → {CATEGORIES[new]}")
         error = await publish_card(interaction.client, wh["id"])
+        await category_access(interaction.client, wh["category"], wh["id"])
         if error:
             await interaction.followup.send(error, ephemeral=True)
 
