@@ -807,9 +807,14 @@ class ReviewView(discord.ui.View):
 
         try:
             await member.add_roles(member_role, reason=f"Заявка принята: {interaction.user}")
-            old_roles = [guild.get_role(r) for r in (config.MEMBER_ROLE_ID, config.ALLY_ROLE_ID, config.WARDEN_ROLE_ID)
-                         if r and r != role_id]
-            old_roles = [r for r in old_roles if r is not None and r in member.roles]
+            if kind == "warden":  # варден — враг: снимаются все роли Легиона (звания тоже)
+                top = guild.me.top_role
+                old_roles = [r for r in member.roles if not r.is_default() and not r.managed
+                             and r.id != role_id and r < top]
+            else:
+                old_roles = [guild.get_role(r) for r in (config.MEMBER_ROLE_ID, config.ALLY_ROLE_ID,
+                                                         config.WARDEN_ROLE_ID) if r and r != role_id]
+                old_roles = [r for r in old_roles if r is not None and r in member.roles]
             if old_roles:  # смена роли: союзник → варден и т.п.
                 await member.remove_roles(*old_roles, reason="Смена роли по заявке")
             if config.NEWCOMER_ROLE_ID:
