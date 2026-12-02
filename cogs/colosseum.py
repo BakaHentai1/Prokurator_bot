@@ -161,6 +161,25 @@ def colosseum_channel(client: discord.Client) -> Optional[discord.TextChannel]:
     return client.get_channel(int(cid)) if cid else None
 
 
+async def move_to_main_chats(client: discord.Client) -> None:
+    """Один раз: Колизей — в категорию основных чатов (где Форум), в самый низ; это ещё и чат мемов."""
+    if db.meta("moved_v1"):
+        return
+    channel = colosseum_channel(client)
+    from cogs.forum import forum_channel
+    forum = forum_channel(client)
+    if channel is None or forum is None or forum.category is None:
+        return
+    try:
+        await channel.move(category=forum.category, end=True, sync_permissions=False,
+                           reason="Колизей — в основные чаты")
+        await channel.edit(topic="⚔️ Арена Легиона: бои и турниры, а ещё мемы, картинки и видео.")
+        db.set_meta("moved_v1", "1")
+        log.info("Колизей перенесён в «%s», вниз", forum.category.name)
+    except discord.HTTPException as e:
+        log.warning("Колизей не перенесён: %s", e)
+
+
 def arena_parent(ch):
     """Ветки создаются только в канале, не в ветке."""
     return ch.parent if isinstance(ch, discord.Thread) else ch
@@ -1176,6 +1195,7 @@ class Colosseum(commands.Cog):
             return
         self._started = True
         if colosseum_channel(self.bot):
+            await move_to_main_chats(self.bot)
             await hall_of_fame(self.bot)
 
     @commands.Cog.listener()
