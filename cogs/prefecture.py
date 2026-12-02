@@ -1495,27 +1495,14 @@ async def panel_thread(client: discord.Client) -> Optional[discord.Thread]:
 
 
 async def ensure_panel_link(client: discord.Client, channel: discord.TextChannel, thread: discord.Thread) -> None:
-    """В канале — закреплённое сообщение с кнопкой-ссылкой на ветку панели."""
-    view = discord.ui.View()
-    view.add_item(discord.ui.Button(label="Открыть панель Префектуры", emoji="🏛️", url=thread.jump_url))
-    embed = discord.Embed(title=PANEL_THREAD_NAME, color=discord.Color.orange(), description=STARTER_TEXT)
+    """Закреп со ссылкой на панель больше не нужен — убрать (в ветку можно перейти и так)."""
     row = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_link'").fetchone()
-    if row:
+    if row and row[0] != "0":
         try:
-            await channel.get_partial_message(int(row[0])).edit(embed=embed, view=view)
-            return
-        except discord.NotFound:
-            pass
+            await channel.get_partial_message(int(row[0])).delete()
         except discord.HTTPException:
-            return
-    try:
-        msg = await channel.send(embed=embed, view=view)
-        await msg.pin(reason="Ссылка на панель Префектуры")
-    except discord.HTTPException as e:
-        log.warning("Ссылка на панель Префектуры: %s", e)
-        return
-    await _drop_pin_notices(channel, client.user.id)
-    db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_link', ?)", (str(msg.id),))
+            pass
+    db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_link', '0')")
     db.conn.commit()
 
 
@@ -1534,7 +1521,7 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
         if starter is not None:
             log.info("Префектура: пересоздаю ветку панели без стартового сообщения")
             link = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_link'").fetchone()
-            if link:
+            if link and link[0] != "0":
                 try:
                     await channel.get_partial_message(int(link[0])).delete()
                 except discord.HTTPException:
@@ -1673,11 +1660,14 @@ class Prefecture(commands.Cog):
         if channel is None:
             return
         thread = await panel_thread(self.bot)
-        where = f" Панель заказов — {thread.mention}." if thread is not None else ""
+        view = None
+        if thread is not None:
+            view = discord.ui.View()
+            view.add_item(discord.ui.Button(label="Перейти в Префектуру", emoji="🏛️", url=thread.jump_url))
         try:
             await channel.send(f"🔧 {after.mention} повышен до <@&{config.FABRUM_ROLE_ID}>! "
-                               f"Добро пожаловать в Префектуру.{where}",
-                               allowed_mentions=discord.AllowedMentions(users=True))
+                               "Добро пожаловать в Префектуру — заказы и техника ждут.",
+                               view=view, allowed_mentions=discord.AllowedMentions(users=True))
         except discord.HTTPException as e:
             log.error("Не удалось оповестить о новом Фабруме: %s", e)
 
@@ -1740,7 +1730,7 @@ class Prefecture(commands.Cog):
         channel = interaction.channel.parent if isinstance(interaction.channel, discord.Thread) else interaction.channel
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('channel_id', ?)", (str(channel.id),))
         link = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_link'").fetchone()
-        if link:
+        if link and link[0] != "0":
             try:
                 await channel.get_partial_message(int(link[0])).delete()
             except discord.HTTPException:
