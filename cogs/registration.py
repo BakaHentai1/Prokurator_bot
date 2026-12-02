@@ -768,16 +768,20 @@ class Registration(commands.Cog):
             dm_view,
         ):
             log.info("Не удалось написать в личку %s: личка закрыта", member)
-        try:  # без отдельной карточки — просто зовём по имени к закреплённому меню
-            greeting = await channel.send(
-                f"🏛️ Ave, {member.mention}! Пройди регистрацию — кнопки в закреплённом меню "
-                "(📌 вверху ветки): легионер, союзник или варден.",
-                allowed_mentions=discord.AllowedMentions(users=True),
+        from cogs.forum import forum_channel
+        where = forum_channel(self.bot) or channel
+        go = discord.ui.View()
+        go.add_item(discord.ui.Button(label="Регистратум", emoji="🏛️", url=channel.jump_url))
+        try:  # коротко — в Форуме, со ссылкой на ветку Регистратума
+            greeting = await where.send(
+                f"🏛️ Ave, {member.mention}! Приветствуем тебя, воин. Назови себя — "
+                "пройди Регистратум, чтобы получить роль на сервере.",
+                view=go, allowed_mentions=discord.AllowedMentions(users=True),
             )
             remember_greeting(member.id, greeting)
-            log.info("Позвал новичка %s (%s) в Регистратум", member, member.id)
+            log.info("Поприветствовал новичка %s (%s)", member, member.id)
         except discord.HTTPException as e:
-            log.error("Не удалось позвать %s: %s", member, e)
+            log.error("Не удалось поприветствовать %s: %s", member, e)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
