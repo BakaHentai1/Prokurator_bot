@@ -531,8 +531,8 @@ async def close_order_thread(client: discord.Client, oid: int, status: str) -> N
     try:
         view = discord.ui.View(timeout=None)
         view.add_item(OrderRestore(oid))
-        await thread.send(f"🔒 Заказ закрыт: {STATUSES[status][0]}. Ветка удалится через 15 минут "
-                          "(копия карточки — в «Инвентариуме»). Нажали случайно — жмите «Вернуть».", view=view)
+        await thread.send(f"🔒 Заказ закрыт: {STATUSES[status][0]}. Ветка удалится <t:{int(time.time()) + 15 * 60}:R> "
+                          "(копия карточки — в «Инвентариуме»). Нажали случайно — жмите «↩️ Вернуть».", view=view)
         await thread.edit(locked=True)
     except discord.HTTPException:
         pass
