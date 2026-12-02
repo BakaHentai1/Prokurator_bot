@@ -869,7 +869,7 @@ class Registration(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
-        """Приветствует нового участника в Регистратуме и предлагает подать заявку."""
+        """Плебей + личка со ссылкой + короткое приветствие в Форуме с кнопкой в Регистратум."""
         if member.bot or member.guild.id != config.GUILD_ID:
             return
         if config.NEWCOMER_ROLE_ID:
@@ -897,12 +897,18 @@ class Registration(commands.Cog):
             dm_view,
         ):
             log.info("Не удалось написать в личку %s: личка закрыта", member)
-        try:  # коротко — в ветке Регистратума (не в общем чате); уберётся после анкеты
-            greeting = await channel.send(
+        from cogs.forum import forum_channel
+        where = forum_channel(self.bot) or channel
+        go = discord.ui.View()
+        go.add_item(discord.ui.Button(label="Пройти регистрацию", emoji="🏛️", url=channel.jump_url))
+        try:  # коротко — в Форуме, с кнопкой в Регистратум; уберётся после анкеты (или через сутки)
+            greeting = await where.send(
                 f"🏛️ Ave, {member.mention}! Приветствуем тебя, воин. Назови себя — "
-                "выбери кнопку в закреплённом меню, чтобы получить роль на сервере.",
-                allowed_mentions=discord.AllowedMentions(users=True),
+                "пройди Регистратум, чтобы получить роль на сервере.",
+                view=go, allowed_mentions=discord.AllowedMentions(users=True),
             )
+            from cogs.janitor import later
+            later(greeting, 24 * 3600)
             remember_greeting(member.id, greeting)
             log.info("Поприветствовал новичка %s (%s)", member, member.id)
         except discord.HTTPException as e:
