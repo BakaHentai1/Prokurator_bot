@@ -6,6 +6,7 @@
 Патриций — приоритет, видит все каналы, кроме Сената и Инвентариума; управлять не может.
 Центурион — приоритет, без модерации. Фабрум и Легионер — обычные права.
 Префект — роль удаляется.
+Раздел «Система» — видят только Принцепс и Сенаторы.
 """
 import json
 import logging
@@ -68,8 +69,53 @@ def _by_name(guild: discord.Guild, part: str) -> Optional[discord.Role]:
     return None
 
 
+def system_category(guild: discord.Guild) -> Optional[discord.CategoryChannel]:
+    for cat in guild.categories:
+        if "систем" in cat.name.casefold():
+            return cat
+    return None
+
+
 def _excluded(guild: discord.Guild) -> set[int]:
-    return {c for c in (config.SENATE_CHANNEL_ID, config.AUDIT_CHANNEL_ID) if c}
+    skip = {c for c in (config.SENATE_CHANNEL_ID, config.AUDIT_CHANNEL_ID) if c}
+    cat = system_category(guild)
+    if cat is not None:
+        skip.add(cat.id)
+    return skip
+
+
+def _ow_dump(ch) -> dict:
+    return {f"{'r' if isinstance(t, discord.Role) else 'm'}{t.id}": [v.value for v in ow.pair()]
+            for t, ow in ch.overwrites.items()}
+
+
+async def _ow_load(guild: discord.Guild, ch, data: dict) -> None:
+    overwrites = {}
+    for key, (allow, deny) in data.items():
+        target = guild.get_role(int(key[1:])) if key[0] == "r" else guild.get_member(int(key[1:]))
+        if target is not None:
+            overwrites[target] = discord.PermissionOverwrite.from_pair(P(allow), P(deny))
+    await ch.edit(overwrites=overwrites, reason="Откат: раздел Система")
+
+
+async def lock_system(guild: discord.Guild, backup: dict) -> str:
+    """Раздел «Система» — только Принцепс, Сенаторы и бот."""
+    cat = system_category(guild)
+    if cat is None:
+        return "⚪ Раздел «Система» не найден"
+    allowed = [r for r in (guild.get_role(config.PRINCEPS_ROLE_ID or 0), guild.get_role(config.SENATE_ROLE_ID or 0))
+               if r is not None]
+    see = discord.PermissionOverwrite(view_channel=True, read_message_history=True, connect=True)
+    overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False), guild.me: see}
+    overwrites.update({r: see for r in allowed})
+    backup["system"] = {str(c.id): _ow_dump(c) for c in [cat, *cat.channels]}
+    try:
+        await cat.edit(overwrites=overwrites, reason="Система — только Принцепс и Сенаторы")
+        for ch in cat.channels:
+            await ch.edit(sync_permissions=True, reason="Система — только Принцепс и Сенаторы")
+    except discord.HTTPException as e:
+        return f"⛔ Система: {e}"
+    return f"🔒 «{cat.name}» — видят только Принцепс и Сенаторы"
 
 
 def plan_embed(guild: discord.Guild) -> discord.Embed:
@@ -77,6 +123,9 @@ def plan_embed(guild: discord.Guild) -> discord.Embed:
     for _, label, find, _, note in PLAN:
         role = find(guild)
         lines.append(f"{label} {role.mention if role else '— *роль не найдена*'}\n└ {note}")
+    cat = system_category(guild)
+    lines.append(f"🔒 Раздел «{cat.name if cat else 'Система'}»" + ("" if cat else " — *не найден*")
+                 + "\n└ видят только Принцепс и Сенаторы (остальные права на раздел снимаются)")
     pref = _by_name(guild, "префект")
     lines.append(f"🗑️ Префект {pref.mention if pref else '— *роли уже нет*'}\n└ роль удаляется (без отката)")
     e = discord.Embed(title="⚖️ Устав прав Легиона", description="\n\n".join(lines), color=discord.Color.gold())
@@ -125,6 +174,7 @@ async def apply_plan(guild: discord.Guild) -> list[str]:
             except discord.HTTPException:
                 failed += 1
         report.append(f"👁️ Патриции: открыто каналов — {done}" + (f", не удалось — {failed}" if failed else ""))
+    report.append(await lock_system(guild, backup))
     BACKUP.parent.mkdir(exist_ok=True)
     BACKUP.write_text(json.dumps(backup), encoding="utf-8")
     pref = _by_name(guild, "префект")
@@ -166,6 +216,15 @@ async def rollback(guild: discord.Guild) -> list[str]:
             except discord.HTTPException:
                 pass
         report.append(f"↩️ Патриции: каналов возвращено — {n}")
+    for cid, data in backup.get("system", {}).items():
+        ch = guild.get_channel(int(cid))
+        if ch is not None:
+            try:
+                await _ow_load(guild, ch, data)
+            except discord.HTTPException:
+                pass
+    if backup.get("system"):
+        report.append("↩️ Раздел «Система» — прежний доступ")
     return report
 
 
@@ -204,6 +263,25 @@ class RollbackView(_Guarded):
 class RolesSetup(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Один раз: закрыть раздел «Система» (Патриции его видеть не должны)."""
+        flag = config.DATA_DIR / "system_locked.flag"
+        if flag.exists():
+            return
+        guild = self.bot.get_guild(config.GUILD_ID)
+        if guild is None:
+            return
+        try:
+            backup = json.loads(BACKUP.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            backup = {}
+        result = await lock_system(guild, backup)
+        log.info("Система: %s", result)
+        if result.startswith("🔒"):
+            BACKUP.write_text(json.dumps(backup), encoding="utf-8")
+            flag.write_text("1")
 
     @app_commands.command(name="права_ролей", description="Раздать права ролям по уставу Легиона (с откатом)")
     @app_commands.default_permissions(administrator=True)
