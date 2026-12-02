@@ -248,6 +248,15 @@ async def archive_card(client: discord.Client, embed: discord.Embed, title: str)
 class Janitor(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        """«X добавляет Y к ветке» — убрать сразу."""
+        if message.type == discord.MessageType.recipient_add and message.guild is not None:
+            try:
+                await message.delete()
+            except discord.HTTPException:
+                pass
         self.sweep.start()
         self.cards.start()
         self.ephemeral.start()
