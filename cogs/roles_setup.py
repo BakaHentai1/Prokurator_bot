@@ -284,6 +284,34 @@ async def plebs_voice(guild: discord.Guild) -> str:
         f", не удалось — {failed}" if failed else "")
 
 
+async def lock_tabularium(guild: discord.Guild) -> str:
+    """Табуларий: пишут только Принцепс, Сенаторы и бот; читать — как раньше."""
+    ch = next((c for c in guild.text_channels if "табулар" in c.name.casefold()), None)
+    if ch is None:
+        return "⚪ Табуларий не найден"
+    no = dict(send_messages=False, send_messages_in_threads=False, create_public_threads=False,
+              create_private_threads=False, add_reactions=None)
+    yes = dict(send_messages=True, send_messages_in_threads=True)
+    allowed = {r for r in (guild.get_role(config.PRINCEPS_ROLE_ID or 0), guild.get_role(config.SENATE_ROLE_ID or 0))
+               if r is not None}
+    overwrites = dict(ch.overwrites)
+    for target in [guild.default_role, *[t for t in overwrites if isinstance(t, discord.Role)]]:
+        if target in allowed:
+            continue
+        ow = overwrites.get(target, discord.PermissionOverwrite())
+        ow.update(**no)
+        overwrites[target] = ow
+    for target in [*allowed, guild.me]:
+        ow = overwrites.get(target, discord.PermissionOverwrite())
+        ow.update(view_channel=True, **yes)
+        overwrites[target] = ow
+    try:
+        await ch.edit(overwrites=overwrites, reason="Табуларий: пишут только Принцепс и Сенат")
+    except discord.HTTPException as e:
+        return f"⛔ Табуларий: {e}"
+    return f"📜 «{ch.name}»: писать могут только Принцепс и Сенаторы"
+
+
 class RolesSetup(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -294,6 +322,12 @@ class RolesSetup(commands.Cog):
         guild = self.bot.get_guild(config.GUILD_ID)
         if guild is None:
             return
+        tflag = config.DATA_DIR / "tabularium.flag"
+        if not tflag.exists():
+            result = await lock_tabularium(guild)
+            log.info(result)
+            if result.startswith("📜"):
+                tflag.write_text("1")
         vflag = config.DATA_DIR / "plebs_voice.flag"
         if not vflag.exists():
             result = await plebs_voice(guild)
