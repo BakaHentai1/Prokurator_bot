@@ -206,6 +206,19 @@ def overdue(o: dict) -> bool:
     return o["status"] in OPEN and o["deadline"] is not None and o["deadline"] < time.time()
 
 
+def short_dest(o: dict) -> str:
+    """Куда — коротко, не разрывая ссылку."""
+    text = destination_text(o)
+    if len(text) <= 60 or text.startswith("["):
+        if text.startswith("[") and "](" in text:
+            label, url = text[1:].split("](", 1)
+            if len(label) > 45:
+                label = label[:44] + "…"
+            return f"[{label}]({url}"
+        return text
+    return text[:59] + "…"
+
+
 def destination_text(o: dict) -> str:
     text = o["destination"] or "—"
     if o["warehouse_id"]:
@@ -782,7 +795,7 @@ def done_stats() -> str:
 def orders_embeds() -> list[discord.Embed]:
     items = sorted(db.open_orders(), key=lambda o: (PRIORITY_ORDER.get(o["priority"], 1), o["id"]))
     if not items:
-        return [discord.Embed(title="📋 Заказы", description="Открытых заказов нет.\n\n" + done_stats(),
+        return [discord.Embed(title="📋 Заказы", description="Открытых заказов нет.",
                               color=discord.Color.orange())]
     blocks = []
     for o in items:
@@ -796,7 +809,7 @@ def orders_embeds() -> list[discord.Embed]:
         if tid:
             first = f"[{first}](https://discord.com/channels/{config.GUILD_ID}/{tid})"
         blocks.append(f"{PRIORITIES[o['priority']].split()[0]} **№{o['id']}** {first}\n"
-                      f"└ {STATUSES[o['status']][0]} · ➡️ {destination_text(o)[:60]} · 📝 <@{o['author_id']}> · "
+                      f"└ {STATUSES[o['status']][0]} · ➡️ {short_dest(o)} · 📝 <@{o['author_id']}> · "
                       f"🙋 {takers}{when}{chat}")
     embeds, chunk = [], ""
     for b in blocks:
@@ -805,7 +818,6 @@ def orders_embeds() -> list[discord.Embed]:
             chunk = ""
         chunk += b + "\n\n"
     embeds.append(chunk)
-    embeds[-1] += done_stats()
     out = [discord.Embed(description=t.strip(), color=discord.Color.orange()) for t in embeds[:10]]
     out[0].title = f"📋 Заказы: {len(items)}"
     out[-1].set_footer(text="Список обновляется сам · нажмите на заказ — откроется его ветка")
