@@ -494,9 +494,12 @@ async def submit_application(
         await interaction.followup.send("Не удалось отправить анкету. Сообщите офицерам.", ephemeral=True)
         return
 
+    current = [label for rid, label in ((config.MEMBER_ROLE_ID, "⚔️ легионер"), (config.ALLY_ROLE_ID, "🤝 союзник"),
+                                        (config.WARDEN_ROLE_ID, "🛡️ варден"))
+               if rid and rid in {r.id for r in getattr(user, "roles", [])}]
     embed = discord.Embed(
         title=title,
-        description=f"{user.mention} — `{user}`",
+        description=f"{user.mention} — `{user}`" + (f"\n🔄 **Смена роли** — сейчас: {', '.join(current)}" if current else ""),
         color=COLOR_PENDING,
         timestamp=datetime.now(timezone.utc),
     )
@@ -647,17 +650,16 @@ class RegistrationView(discord.ui.View):
         super().__init__(timeout=None)
 
     @staticmethod
-    async def _can_apply(interaction: discord.Interaction) -> bool:
+    async def _can_apply(interaction: discord.Interaction, kind: str = "member") -> bool:
+        """Можно сменить роль (союзник → варден и т.д.); нельзя только подать на ту, что уже есть."""
         member = interaction.user
         role_ids = {r.id for r in getattr(member, "roles", [])}
-        if config.MEMBER_ROLE_ID in role_ids:
-            await interaction.response.send_message("Вы уже состоите в Легионе. 🦅", ephemeral=True)
-            return False
-        if config.ALLY_ROLE_ID and config.ALLY_ROLE_ID in role_ids:
-            await interaction.response.send_message("Вы уже союзник Легиона. 🤝", ephemeral=True)
-            return False
-        if config.WARDEN_ROLE_ID and config.WARDEN_ROLE_ID in role_ids:
-            await interaction.response.send_message("Вы уже получили роль варденов. 🛡️", ephemeral=True)
+        have = {"member": (config.MEMBER_ROLE_ID, "Вы уже состоите в Легионе. 🦅"),
+                "ally": (config.ALLY_ROLE_ID, "Вы уже союзник Легиона. 🤝"),
+                "warden": (config.WARDEN_ROLE_ID, "Вы уже получили роль варденов. 🛡️")}
+        rid, text = have[kind]
+        if rid and rid in role_ids:
+            await interaction.response.send_message(text, ephemeral=True)
             return False
 
         app = load_data().get(str(member.id))
@@ -684,7 +686,7 @@ class RegistrationView(discord.ui.View):
                 "Приём союзников пока не настроен. Обратитесь к офицерам.", ephemeral=True
             )
             return
-        if await self._can_apply(interaction):
+        if await self._can_apply(interaction, "ally"):
             await interaction.response.send_modal(AllyModal())
 
     @discord.ui.button(
@@ -696,7 +698,7 @@ class RegistrationView(discord.ui.View):
                 "Приём варденов пока не настроен. Обратитесь к офицерам.", ephemeral=True
             )
             return
-        if await self._can_apply(interaction):
+        if await self._can_apply(interaction, "warden"):
             await interaction.response.send_modal(WardenModal())
 
 
@@ -805,6 +807,11 @@ class ReviewView(discord.ui.View):
 
         try:
             await member.add_roles(member_role, reason=f"Заявка принята: {interaction.user}")
+            old_roles = [guild.get_role(r) for r in (config.MEMBER_ROLE_ID, config.ALLY_ROLE_ID, config.WARDEN_ROLE_ID)
+                         if r and r != role_id]
+            old_roles = [r for r in old_roles if r is not None and r in member.roles]
+            if old_roles:  # смена роли: союзник → варден и т.п.
+                await member.remove_roles(*old_roles, reason="Смена роли по заявке")
             if config.NEWCOMER_ROLE_ID:
                 newcomer = guild.get_role(config.NEWCOMER_ROLE_ID)
                 if newcomer and newcomer in member.roles:
