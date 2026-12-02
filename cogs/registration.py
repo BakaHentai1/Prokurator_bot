@@ -196,7 +196,8 @@ def reviewer_mentions() -> str:
 def is_senior(member) -> bool:
     if not isinstance(member, discord.Member):
         return False
-    return is_reviewer(member) or any(r.id in (config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID) for r in member.roles)
+    return member.guild_permissions.administrator or is_reviewer(member) or any(
+        r.id in (config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID) for r in member.roles)
 
 
 def arrivals_embed(guild: discord.Guild) -> discord.Embed:
@@ -955,6 +956,28 @@ class Registration(commands.Cog):
                 await move_pending_to_principia(self.bot, pr)
         except Exception:
             log.exception("Ветки Регистратума / Принципии")
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        """В ветке Регистратума пишут только старшие офицеры; остальное удаляется с подсказкой."""
+        if message.author.bot or not isinstance(message.channel, discord.Thread):
+            return
+        if message.channel.id != _threads().get("registratum"):
+            return
+        if message.type not in (discord.MessageType.default, discord.MessageType.reply):
+            return
+        if is_senior(message.author):
+            return
+        try:
+            await message.delete()
+            hint = await message.channel.send(
+                f"⛔ {message.author.mention}, здесь пишут только старшие офицеры. "
+                "Для регистрации нажми кнопку в закреплённом меню.",
+                allowed_mentions=discord.AllowedMentions(users=True))
+            from cogs.janitor import later
+            later(hint, 15)
+        except discord.HTTPException:
+            pass
 
     @commands.Cog.listener()
     async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
