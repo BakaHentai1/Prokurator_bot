@@ -260,6 +260,30 @@ class RollbackView(_Guarded):
         await interaction.edit_original_response(content="**Откат:**\n" + "\n".join(report)[:1900])
 
 
+async def plebs_voice(guild: discord.Guild) -> str:
+    """Плебеи (до регистрации): из голосовых — только «Трибуна»."""
+    pleb = guild.get_role(config.NEWCOMER_ROLE_ID or 0)
+    if pleb is None:
+        return "⚪ Роль Плебея не найдена"
+    opened, closed, failed = 0, 0, 0
+    for ch in guild.channels:
+        if not isinstance(ch, (discord.VoiceChannel, discord.StageChannel)):
+            continue
+        ow = ch.overwrites_for(pleb)
+        if "трибун" in ch.name.casefold():
+            ow.update(view_channel=True, connect=True, speak=True, use_voice_activation=True)
+            opened += 1
+        else:
+            ow.update(view_channel=False, connect=False)
+            closed += 1
+        try:
+            await ch.set_permissions(pleb, overwrite=ow, reason="Плебеям — только Трибуна")
+        except discord.HTTPException:
+            failed += 1
+    return f"🎙️ Плебеи: Трибуна открыта ({opened}), остальные голосовые закрыты ({closed})" + (
+        f", не удалось — {failed}" if failed else "")
+
+
 class RolesSetup(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -267,11 +291,17 @@ class RolesSetup(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         """Один раз: закрыть раздел «Система» (Патриции его видеть не должны)."""
-        flag = config.DATA_DIR / "system_locked.flag"
-        if flag.exists():
-            return
         guild = self.bot.get_guild(config.GUILD_ID)
         if guild is None:
+            return
+        vflag = config.DATA_DIR / "plebs_voice.flag"
+        if not vflag.exists():
+            result = await plebs_voice(guild)
+            log.info(result)
+            if result.startswith("🎙️"):
+                vflag.write_text("1")
+        flag = config.DATA_DIR / "system_locked.flag"
+        if flag.exists():
             return
         try:
             backup = json.loads(BACKUP.read_text(encoding="utf-8"))
