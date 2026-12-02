@@ -805,12 +805,18 @@ async def update_lists(client: discord.Client) -> None:
         if not cid:
             continue
         channel = client.get_channel(cid)
+        if cid == veh_ch and cid != config.SECRETARIUM_CHANNEL_ID:
+            try:  # техника — в ветке панели Префектуры
+                from cogs.prefecture import lists_target
+                channel = await lists_target(client) or channel
+            except Exception:
+                pass
         if channel is None:
             continue
         title = "🎖️ Офицерские склады" if cid == officer_ch and cid != config.SECRETARIUM_CHANNEL_ID \
             else "🚜 Техника" if cid == veh_ch and cid != config.SECRETARIUM_CHANNEL_ID else "📋 Склады Легиона"
         embeds = list_embeds(items, title)
-        key = f"list:{cid}"
+        key = f"list:{channel.id}"
         row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         if row:
             try:

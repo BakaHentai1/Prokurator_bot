@@ -812,13 +812,31 @@ def orders_embeds() -> list[discord.Embed]:
     return out
 
 
-async def update_orders_list(client: discord.Client) -> None:
+async def lists_target(client: discord.Client):
+    """Списки заказов и техники живут в ветке панели; нет ветки — в канале Префектуры."""
+    thread = await panel_thread(client)
+    if thread is not None:
+        if getattr(thread, "archived", False):
+            try:
+                await thread.edit(archived=False)
+            except discord.HTTPException:
+                pass
+        return thread
     cid = prefecture_channel_id()
-    channel = client.get_channel(cid) if cid else None
+    return client.get_channel(cid) if cid else None
+
+
+def _orders_key(channel) -> str:
+    return f"orders_list:{channel.id}" if isinstance(channel, discord.Thread) else "orders_list"
+
+
+async def update_orders_list(client: discord.Client) -> None:
+    channel = await lists_target(client)
     if channel is None:
         return
     embeds = orders_embeds()
-    row = db.conn.execute("SELECT value FROM meta WHERE key = 'orders_list'").fetchone()
+    key = _orders_key(channel)
+    row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     if row:
         try:
             await channel.get_partial_message(int(row[0])).edit(embeds=embeds)
@@ -833,22 +851,51 @@ async def update_orders_list(client: discord.Client) -> None:
     except discord.HTTPException as e:
         log.warning("Список заказов не опубликован: %s", e)
         return
-    db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('orders_list', ?)", (str(msg.id),))
+    db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, str(msg.id)))
     db.conn.commit()
 
 
 async def repost_orders_list(client: discord.Client) -> None:
-    row = db.conn.execute("SELECT value FROM meta WHERE key = 'orders_list'").fetchone()
-    cid = prefecture_channel_id()
-    channel = client.get_channel(cid) if cid else None
-    if row and channel is not None:
+    channel = await lists_target(client)
+    if channel is None:
+        return
+    key = _orders_key(channel)
+    row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    if row:
         try:
             await channel.get_partial_message(int(row[0])).delete()
         except discord.HTTPException:
             pass
-    db.conn.execute("DELETE FROM meta WHERE key = 'orders_list'")
+    db.conn.execute("DELETE FROM meta WHERE key = ?", (key,))
     db.conn.commit()
     await update_orders_list(client)
+
+
+async def move_lists_to_thread(client: discord.Client, channel: discord.TextChannel) -> None:
+    """Убрать старые таблицы заказов и техники из канала — теперь они в ветке панели."""
+    try:
+        from cogs import warehouses
+        wdb = warehouses.db
+    except Exception:
+        wdb = None
+    for base, key in ((db, "orders_list"), (wdb, f"list:{channel.id}")):
+        if base is None:
+            continue
+        row = base.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        if not row:
+            continue
+        try:
+            await channel.get_partial_message(int(row[0])).delete()
+        except discord.HTTPException:
+            pass
+        base.conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+        base.conn.commit()
+    await update_orders_list(client)
+    try:
+        from cogs.warehouses import update_lists
+        await update_lists(client)
+    except Exception:
+        log.exception("Список техники")
 
 
 ORDER_ACTIONS = {
@@ -1375,13 +1422,15 @@ class PrefecturePanel(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏭 ПРЕФЕКТУРА",
-        description="Заказы и техника (суперфтанки, эсминцы…): у каждого своя ветка, списки — в канале Префектуры.\n"
+        description="Заказы и техника (суперфтанки, эсминцы…): у каждого своя ветка, списки — ниже.\n"
                     "📋 «Списки» — выберите заказ или технику, и бот добавит вас в ветку.",
         color=discord.Color.orange(),
     )
 
 
 PANEL_THREAD_NAME = "🏛️ Панель Префектуры"
+STARTER_TEXT = ("Кнопки Префектуры и списки заказов и техники — в ветке ниже ⬇️\n"
+                "Здесь, в канале — только оповещения о производстве.")
 
 
 def _is_pref_panel(m: discord.Message, bot_id: int) -> bool:
@@ -1454,14 +1503,19 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
                 await thread.get_partial_message(int(prow[0])).edit(embed=panel_embed(), view=prefecture_panel()())
         except discord.HTTPException as e:
             log.warning("Ветка панели Префектуры: %s", e)
+        try:  # у ветки, созданной из сообщения, id = id стартового сообщения
+            await channel.get_partial_message(thread.id).edit(embed=discord.Embed(
+                title=PANEL_THREAD_NAME, color=discord.Color.orange(), description=STARTER_TEXT))
+        except discord.HTTPException:
+            pass
         if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'panel_pinged'").fetchone():
             await ping_panel_thread(client, thread)  # один раз — для уже созданной ветки
+        await move_lists_to_thread(client, channel)
         return thread
     try:
         starter = await channel.send(embed=discord.Embed(
             title=PANEL_THREAD_NAME, color=discord.Color.orange(),
-            description="Кнопки Префектуры — в ветке ниже ⬇️ (заказ, техника, списки).\n"
-                        "Здесь, в канале — списки заказов и техники и оповещения."))
+            description=STARTER_TEXT))
         thread = await starter.create_thread(name=PANEL_THREAD_NAME, auto_archive_duration=10080)
         panel = await thread.send(embed=panel_embed(), view=prefecture_panel()())
     except discord.HTTPException as e:
@@ -1484,7 +1538,7 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
     db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_msg', ?)", (str(panel.id),))
     db.conn.commit()
     await ping_panel_thread(client, thread)
-    await repost_orders_list(client)  # список — под ссылкой на панель
+    await move_lists_to_thread(client, channel)  # таблицы — в ветку, под панель
     return thread
 
 
