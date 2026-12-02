@@ -328,7 +328,16 @@ def allowed_categories(member: discord.abc.User, wh: Optional[dict] = None) -> l
     return result
 
 
-async def category_access(client: discord.Client, old: str, wid: int) -> None:
+def officer_mentions(guild: Optional[discord.Guild]) -> str:
+    """Офицеры для пинга: офицерские роли + все роли с правом «Офицерские склады» (+ Префекты)."""
+    ids = set(thread_roles({"category": "officer"})) | set(db.permissions().get("officer", set()))
+    if guild is not None:
+        ids |= {r.id for r in guild.roles if "префект" in r.name.casefold()}
+    ids -= {0, None, config.FABRUM_ROLE_ID, getattr(getattr(guild, "default_role", None), "id", None)}
+    return " ".join(f"<@&{i}>" for i in sorted(ids))
+
+
+async def category_access(client: discord.Client, old: str, wid: int, old_tid: Optional[int] = None) -> None:
     """После смены категории (ветка осталась закрытой): личный → офицерский — позвать офицеров;
     офицерский → личный — оставить в ветке только владельца."""
     wh = db.get(wid)
@@ -338,11 +347,8 @@ async def category_access(client: discord.Client, old: str, wid: int) -> None:
     if thread is None or getattr(thread, "type", None) != discord.ChannelType.private_thread:
         return
     try:
-        if wh["category"] == "officer" and old == "personal":
-            from cogs.prefecture import fabrum_plus_mentions
-            mentions = fabrum_plus_mentions(thread.guild)
-            if config.FABRUM_ROLE_ID:
-                mentions = mentions.replace(f"<@&{config.FABRUM_ROLE_ID}>", "").strip()
+        if wh["category"] == "officer" and old != "officer" and thread.id == old_tid:  # ветка та же — позвать
+            mentions = officer_mentions(thread.guild)
             if mentions:
                 ping = await thread.send(f"🎖️ Склад стал офицерским — {mentions}",
                                          allowed_mentions=discord.AllowedMentions(roles=True))
@@ -723,9 +729,8 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
         elif wh["category"] != "vehicle":
             # новый склад: зовём Фабрумов и выше (офицерский — офицеров); пинг сам удалится через минуту
             from cogs.prefecture import fabrum_plus_mentions
-            mentions = fabrum_plus_mentions(target.guild)
-            if wh["category"] == "officer" and config.FABRUM_ROLE_ID:
-                mentions = mentions.replace(f"<@&{config.FABRUM_ROLE_ID}>", "").strip()
+            mentions = officer_mentions(target.guild) if wh["category"] == "officer" \
+                else fabrum_plus_mentions(target.guild)
             try:
                 ping = await thread.send(f"📦 Новый склад! {mentions}",
                                          allowed_mentions=discord.AllowedMentions(roles=True))
@@ -1170,8 +1175,9 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
         if not notes:
             await interaction.followup.send("Ничего не изменилось.", ephemeral=True)
             return
+        old_tid = thread_id(wh["id"])
         error = await publish_card(interaction.client, wh["id"])
-        await category_access(interaction.client, wh["category"], wh["id"])
+        await category_access(interaction.client, wh["category"], wh["id"], old_tid)
         if owner_changed:
             await hand_over_thread(interaction.client, db.get(wh["id"]), wh["owner_id"], new_owner)
         await interaction.followup.send(error or f"✅ Изменено: {', '.join(notes)}.", ephemeral=True)
@@ -1322,8 +1328,9 @@ class StatusView(discord.ui.View):
         db.update(wh["id"], category=new)
         await interaction.response.edit_message(content=f"✅ Категория: {CATEGORIES[new]}", view=None)
         await audit(interaction.client, interaction.user, wh, "category", f"{CATEGORIES[wh['category']]} → {CATEGORIES[new]}")
+        old_tid = thread_id(wh["id"])
         error = await publish_card(interaction.client, wh["id"])
-        await category_access(interaction.client, wh["category"], wh["id"])
+        await category_access(interaction.client, wh["category"], wh["id"], old_tid)
         if error:
             await interaction.followup.send(error, ephemeral=True)
 
