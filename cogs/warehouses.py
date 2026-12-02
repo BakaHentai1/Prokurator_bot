@@ -621,7 +621,8 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
         db.update(wid, touch=False, message_id=None)
     schedule_list(client)
 
-    private = wh["category"] == "personal"
+    personal = wh["category"] == "personal"
+    private = personal or wh["category"] == "officer"  # офицерский — закрытая ветка: только офицеры
     target = client.get_channel(target_channel_id(wh))
     thread = await _get_thread(client, thread_id(wid))
     if thread is not None and (thread.parent_id != target_channel_id(wh)
@@ -672,8 +673,10 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
         await add_command(thread, wh)
         intro = f"<@{wh['owner_id']}>"
         roles_ping = False
-        if private:
+        if personal:
             intro += "\n🔒 Личный склад — ветку видит только владелец."
+        elif private:
+            intro += "\n🎖️ Офицерский склад — ветку видят только офицеры."
         elif wh["category"] == "vehicle":  # техника в Префектуре — без пингов, владельца добавляем тихо
             intro = f"🚜 Техника · владелец <@{wh['owner_id']}>"
             try:
@@ -685,7 +688,7 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
                                 allowed_mentions=discord.AllowedMentions(
                                     users=wh["category"] != "vehicle", roles=roles_ping))
         _meta_set(f"wh_card:{wid}", str(msg.id))
-        if private:
+        if personal:
             pass  # личный склад: пингуется только владелец (в первом сообщении), больше никого
         elif wh["category"] != "vehicle":
             # новый склад: зовём Фабрумов и выше (офицерский — офицеров); пинг сам удалится через минуту
@@ -2116,8 +2119,8 @@ class Warehouses(commands.Cog):
             for action in ("search", "create", "password", "edit", "audit"):
                 db.grant(action, config.FABRUM_ROLE_ID)
             _meta_set("perm_fabrum_v2", "1")
-        if _meta_get("cards_v") != "16":  # ветки и новые кнопки карточек (один раз после обновления)
-            _meta_set("cards_v", "16")
+        if _meta_get("cards_v") != "17":  # офицерские склады — в закрытые ветки (один раз после обновления)
+            _meta_set("cards_v", "17")
             _meta_set("threads_v1", "1")
             for wh in db.all():
                 if wh["status"] != "closed":
