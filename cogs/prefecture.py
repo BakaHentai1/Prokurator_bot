@@ -1429,7 +1429,7 @@ def panel_embed() -> discord.Embed:
 
 
 PANEL_THREAD_NAME = "🏛️ Панель Префектуры"
-STARTER_TEXT = ("Кнопки Префектуры и списки заказов и техники — в ветке ниже ⬇️\n"
+STARTER_TEXT = ("Кнопки Префектуры и списки заказов и техники — в ветке панели.\n"
                 "Здесь, в канале — только оповещения о производстве.")
 
 
@@ -1482,18 +1482,36 @@ async def panel_thread(client: discord.Client) -> Optional[discord.Thread]:
     return thread
 
 
-async def ensure_panel_thread(client: discord.Client, channel: discord.TextChannel) -> Optional[discord.Thread]:
-    """Панель Префектуры живёт в отдельной ветке; в канале — закреплённая ссылка на неё, списки и оповещения."""
-    from cogs.compact import prefecture_panel
-    row = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_thread'").fetchone()
-    thread = None
+async def ensure_panel_link(client: discord.Client, channel: discord.TextChannel, thread: discord.Thread) -> None:
+    """В канале — закреплённое сообщение с кнопкой-ссылкой на ветку панели."""
+    view = discord.ui.View()
+    view.add_item(discord.ui.Button(label="Открыть панель Префектуры", emoji="🏛️", url=thread.jump_url))
+    embed = discord.Embed(title=PANEL_THREAD_NAME, color=discord.Color.orange(), description=STARTER_TEXT)
+    row = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_link'").fetchone()
     if row:
-        thread = client.get_channel(int(row[0]))
-        if thread is None:
-            try:
-                thread = await client.fetch_channel(int(row[0]))
-            except discord.HTTPException:
-                thread = None
+        try:
+            await channel.get_partial_message(int(row[0])).edit(embed=embed, view=view)
+            return
+        except discord.NotFound:
+            pass
+        except discord.HTTPException:
+            return
+    try:
+        msg = await channel.send(embed=embed, view=view)
+        await msg.pin(reason="Ссылка на панель Префектуры")
+    except discord.HTTPException as e:
+        log.warning("Ссылка на панель Префектуры: %s", e)
+        return
+    await _drop_pin_notices(channel, client.user.id)
+    db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_link', ?)", (str(msg.id),))
+    db.conn.commit()
+
+
+async def ensure_panel_thread(client: discord.Client, channel: discord.TextChannel) -> Optional[discord.Thread]:
+    """Панель Префектуры живёт в отдельной ветке (первое сообщение — сама панель, ниже таблицы);
+    в канале — закреплённая ссылка на ветку и оповещения."""
+    from cogs.compact import prefecture_panel
+    thread = await panel_thread(client)
     if thread is not None:
         try:
             if thread.archived:
@@ -1503,32 +1521,30 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
                 await thread.get_partial_message(int(prow[0])).edit(embed=panel_embed(), view=prefecture_panel()())
         except discord.HTTPException as e:
             log.warning("Ветка панели Префектуры: %s", e)
-        try:  # у ветки, созданной из сообщения, id = id стартового сообщения
-            await channel.get_partial_message(thread.id).edit(embed=discord.Embed(
-                title=PANEL_THREAD_NAME, color=discord.Color.orange(), description=STARTER_TEXT))
-        except discord.HTTPException:
-            pass
+        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'panel_link'").fetchone():
+            try:  # старое стартовое сообщение (id = id ветки) — убрать, ветка начнётся с панели
+                await channel.get_partial_message(thread.id).delete()
+            except discord.HTTPException:
+                pass
+        await ensure_panel_link(client, channel, thread)
         if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'panel_pinged'").fetchone():
             await ping_panel_thread(client, thread)  # один раз — для уже созданной ветки
         await move_lists_to_thread(client, channel)
         return thread
     try:
-        starter = await channel.send(embed=discord.Embed(
-            title=PANEL_THREAD_NAME, color=discord.Color.orange(),
-            description=STARTER_TEXT))
-        thread = await starter.create_thread(name=PANEL_THREAD_NAME, auto_archive_duration=10080)
+        thread = await channel.create_thread(name=PANEL_THREAD_NAME, auto_archive_duration=10080,
+                                             type=discord.ChannelType.public_thread, reason="Панель Префектуры")
         panel = await thread.send(embed=panel_embed(), view=prefecture_panel()())
     except discord.HTTPException as e:
         log.warning("Ветка панели Префектуры не создана: %s", e)
         return None
-    for msg in (starter, panel):
-        try:
-            await msg.pin(reason="Панель Префектуры")
-        except discord.HTTPException:
-            pass
+    try:
+        await panel.pin(reason="Панель Префектуры")
+    except discord.HTTPException:
+        pass
     try:  # старая панель прямо в канале больше не нужна
         for m in await channel.pins():
-            if m.id != starter.id and _is_pref_panel(m, client.user.id):
+            if _is_pref_panel(m, client.user.id):
                 await m.delete()
     except discord.HTTPException:
         pass
@@ -1536,7 +1552,9 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
     await _drop_pin_notices(thread, client.user.id)
     db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_thread', ?)", (str(thread.id),))
     db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_msg', ?)", (str(panel.id),))
+    db.conn.execute("DELETE FROM meta WHERE key = 'panel_link'")
     db.conn.commit()
+    await ensure_panel_link(client, channel, thread)
     await ping_panel_thread(client, thread)
     await move_lists_to_thread(client, channel)  # таблицы — в ветку, под панель
     return thread
@@ -1676,7 +1694,13 @@ class Prefecture(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         channel = interaction.channel.parent if isinstance(interaction.channel, discord.Thread) else interaction.channel
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('channel_id', ?)", (str(channel.id),))
-        db.conn.execute("DELETE FROM meta WHERE key IN ('panel_thread', 'panel_msg')")
+        link = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_link'").fetchone()
+        if link:
+            try:
+                await channel.get_partial_message(int(link[0])).delete()
+            except discord.HTTPException:
+                pass
+        db.conn.execute("DELETE FROM meta WHERE key IN ('panel_thread', 'panel_msg', 'panel_link')")
         db.conn.commit()
         thread = await ensure_panel_thread(interaction.client, channel)
         await interaction.followup.send(f"✅ Панель — в ветке {thread.mention}." if thread
