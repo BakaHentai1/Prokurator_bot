@@ -807,7 +807,7 @@ class ReviewView(discord.ui.View):
 
         try:
             await member.add_roles(member_role, reason=f"Заявка принята: {interaction.user}")
-            if kind == "warden":  # варден — враг: снимаются все роли Легиона (звания тоже)
+            if kind in ("warden", "ally"):  # союзник или варден — без других ролей (звания тоже снимаются)
                 top = guild.me.top_role
                 old_roles = [r for r in member.roles if not r.is_default() and not r.managed
                              and r.id != role_id and r < top]
