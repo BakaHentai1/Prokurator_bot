@@ -1051,15 +1051,23 @@ async def reset_orders(client: discord.Client, user: discord.abc.User) -> str:
         db.conn.execute("DELETE FROM meta WHERE key IN (?, ?)", (key, f"order_card:{oid}"))
     db.conn.commit()
     schedule_orders_list(client)
-    vehicles = 0
-    try:  # техника — тоже сбрасывается
-        from cogs import warehouses
-        for wh in [w for w in warehouses.db.all() if w["category"] == "vehicle"]:
+    vehicles, veh_errors = 0, []
+    from cogs import warehouses
+    for wh in [w for w in warehouses.db.all() if w["category"] == "vehicle"]:  # техника — тоже сбрасывается
+        try:
             await warehouses.delete_warehouse(client, user, wh)
-            vehicles += 1
-            await asyncio.sleep(0.5)
-    except Exception:
-        log.exception("Сброс техники")
+        except Exception as e:
+            log.exception("Сброс техники №%s", wh["id"])
+            veh_errors.append(f"№{wh['id']}: {e}"[:80])
+            try:  # хотя бы убрать ветку и запись
+                await warehouses.delete_thread(client, wh["id"])
+            except Exception:
+                pass
+            warehouses.db.conn.execute("DELETE FROM warehouses WHERE id = ?", (wh["id"],))
+            warehouses.db.conn.commit()
+        vehicles += 1
+        await asyncio.sleep(0.5)
+    warehouses.schedule_list(client)
     try:
         from cogs.consulate import archive
         await archive(client, f"⚠️ <t:{int(time.time())}:f> · {user.mention} выполнил **сброс Префектуры**: "
@@ -1067,7 +1075,8 @@ async def reset_orders(client: discord.Client, user: discord.abc.User) -> str:
     except Exception:
         pass
     return (f"✅ Префектура сброшена: заказов закрыто — **{closed}**, техники удалено — **{vehicles}**, "
-            f"веток заказов удалено — **{threads}**.") + (f"\n{note}" if note else "")
+            f"веток заказов удалено — **{threads}**.") + (f"\n{note}" if note else "") + (
+        "\n⚠️ " + "; ".join(veh_errors) if veh_errors else "")
 
 
 async def join_order_threads(interaction: discord.Interaction, oids: list[int],
