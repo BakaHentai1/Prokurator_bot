@@ -750,29 +750,30 @@ def left_text(w: dict) -> str:
 def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
     if not items:
         return [discord.Embed(title=title, description="Складов пока нет.", color=discord.Color.dark_red())]
-    blocks, region = [], None
-    personal = [w for w in items if w["category"] == "personal"]
-    items = [w for w in items if w["category"] != "personal"]
-    for w in sorted(items, key=sort_key):
-        if w["region"] != region:
-            region = w["region"]
-            blocks.append(f"\n**🗺️ {region}**")
-        place = f" · {w['coords']}" if w["coords"] else ""
-        mark = STATUS_DOTS.get(w["status"], "")
-        if w["category"] not in ("general", "personal"):
-            mark += CATEGORIES[w["category"]].split()[0]
-        shot = " 📷" if screen_path(w["id"]) else ""
+    blocks = []
+    total = len(items)
+
+    def link(w: dict) -> str:
         name = f"**{w['name']}**"
         if thread_id(w["id"]):
             name = f"[**{w['name']}**](https://discord.com/channels/{config.GUILD_ID}/{thread_id(w['id'])})"
-        blocks.append(f"{mark} №{w['id']} {name}{shot}{place} · <@{w['owner_id']}> · {left_text(w)}")
-    if personal:  # личные — отдельно и без места (место видят только владелец и командование в ветке)
-        blocks.append("\n**👤 Личные склады**")
-        for w in sorted(personal, key=lambda x: x["name"].casefold()):
-            name = f"**{w['name']}**"
-            if thread_id(w["id"]):
-                name = f"[**{w['name']}**](https://discord.com/channels/{config.GUILD_ID}/{thread_id(w['id'])})"
-            blocks.append(f"{STATUS_DOTS.get(w['status'], '')}🔒 №{w['id']} {name} · <@{w['owner_id']}> · {left_text(w)}")
+        return name
+
+    groups = [("general", "📦 Общие склады"), ("officer", "🎖️ Офицерские склады"),
+              ("vehicle", "🚜 Техника"), ("personal", "👤 Личные склады")]
+    for cat, header in groups:
+        group = [w for w in items if w["category"] == cat]
+        if not group:
+            continue
+        blocks.append(f"\n**{header}**")
+        for w in sorted(group, key=sort_key if cat != "personal" else lambda x: x["name"].casefold()):
+            mark = STATUS_DOTS.get(w["status"], "")
+            if cat == "personal":  # без места: его видят только владелец и командование в ветке
+                blocks.append(f"{mark}🔒 №{w['id']} {link(w)} · <@{w['owner_id']}> · {left_text(w)}")
+                continue
+            place = f"🗺️ {w['region']}" + (f" / {w['coords']}" if w["coords"] else "")
+            shot = " 📷" if screen_path(w["id"]) else ""
+            blocks.append(f"{mark} №{w['id']} {link(w)}{shot} · {place} · <@{w['owner_id']}> · {left_text(w)}")
     embeds, chunk = [], ""
     for line in blocks:
         if len(chunk) + len(line) + 1 > 3900:
@@ -784,7 +785,7 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
     for i, text in enumerate(embeds[:10]):
         e = discord.Embed(description=text.strip(), color=discord.Color.dark_red())
         if i == 0:
-            e.title = f"{title}: {len(items) + len(personal)}"
+            e.title = f"{title}: {total}"
         out.append(e)
     out[-1].set_footer(text="Список обновляется сам · нажмите на название — откроется ветка склада")
     return out
