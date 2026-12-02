@@ -798,25 +798,20 @@ def orders_embeds() -> list[discord.Embed]:
         return [discord.Embed(title="📋 Заказы", description="Открытых заказов нет.",
                               color=discord.Color.orange())]
     blocks = []
-    for o in items:
-        first = o["items"].splitlines()[0][:90]
-        takers = " ".join(f"<@{u}>" for u in db.takers(o["id"])) or "никто"
-        when = ""
-        if o["deadline"]:
-            when = f" · 🔴 просрочен" if overdue(o) else f" · до <t:{o['deadline']}:R>"
+    for o in items:  # срочность · заказ (ссылка на ветку) · этап · кто взял
+        first = o["items"].splitlines()[0][:60]
         tid = order_thread_id(o["id"])
-        chat = ""
         if tid:
             first = f"[{first}](https://discord.com/channels/{config.GUILD_ID}/{tid})"
-        blocks.append(f"{PRIORITIES[o['priority']].split()[0]} **№{o['id']}** {first}\n"
-                      f"└ {STATUSES[o['status']][0]} · ➡️ {short_dest(o)} · 📝 <@{o['author_id']}> · "
-                      f"🙋 {takers}{when}{chat}")
+        takers = " ".join(f"<@{u}>" for u in db.takers(o["id"])) or "не взят"
+        blocks.append(f"{PRIORITIES[o['priority']].split()[0]} **№{o['id']}** {first} · "
+                      f"{STATUSES[o['status']][0]} · 🙋 {takers}")
     embeds, chunk = [], ""
     for b in blocks:
         if len(chunk) + len(b) + 2 > 3900:
             embeds.append(chunk)
             chunk = ""
-        chunk += b + "\n\n"
+        chunk += b + "\n"
     embeds.append(chunk)
     out = [discord.Embed(description=t.strip(), color=discord.Color.orange()) for t in embeds[:10]]
     out[0].title = f"📋 Заказы: {len(items)}"

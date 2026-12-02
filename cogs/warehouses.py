@@ -749,7 +749,8 @@ def left_text(w: dict) -> str:
 
 def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
     if not items:
-        return [discord.Embed(title=title, description="Складов пока нет.", color=discord.Color.dark_red())]
+        empty = "Техники пока нет." if "Техника" in title else "Складов пока нет."
+        return [discord.Embed(title=title, description=empty, color=discord.Color.dark_red())]
     blocks = []
     total = len(items)
 
