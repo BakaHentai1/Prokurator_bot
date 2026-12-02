@@ -162,20 +162,20 @@ def colosseum_channel(client: discord.Client) -> Optional[discord.TextChannel]:
 
 
 async def move_to_main_chats(client: discord.Client) -> None:
-    """Один раз: Колизей — в раздел основного чата Легиона, в самый низ; это ещё и чат мемов."""
-    if db.meta("moved_v2"):
+    """Один раз: Колизей — в категорию основных чатов (где Форум), в самый низ; это ещё и чат мемов."""
+    if db.meta("moved_v1"):
         return
     channel = colosseum_channel(client)
-    main = client.get_channel(config.LEGION_CHAT_CHANNEL_ID) if config.LEGION_CHAT_CHANNEL_ID else None
-    if channel is None or main is None or getattr(main, "category", None) is None:
-        log.warning("Колизей не перенесён: не найден основной чат (LEGION_CHAT_CHANNEL_ID) или его раздел")
+    from cogs.forum import forum_channel
+    forum = forum_channel(client)
+    if channel is None or forum is None or forum.category is None:
         return
     try:
-        await channel.move(category=main.category, end=True, sync_permissions=False,
+        await channel.move(category=forum.category, end=True, sync_permissions=False,
                            reason="Колизей — в основные чаты")
         await channel.edit(topic="⚔️ Арена Легиона: бои и турниры, а ещё мемы, картинки и видео.")
-        db.set_meta("moved_v2", "1")
-        log.info("Колизей перенесён в «%s», вниз", main.category.name)
+        db.set_meta("moved_v1", "1")
+        log.info("Колизей перенесён в «%s», вниз", forum.category.name)
     except discord.HTTPException as e:
         log.warning("Колизей не перенесён: %s", e)
 
