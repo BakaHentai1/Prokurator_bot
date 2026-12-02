@@ -766,7 +766,8 @@ def list_embeds(items: list[dict], title: str) -> list[discord.Embed]:
         group = [w for w in items if w["category"] == cat]
         if not group:
             continue
-        blocks.append(f"\n**{header}**")
+        if len({w["category"] for w in items}) > 1:  # заголовок группы — только если групп несколько
+            blocks.append(f"\n**{header}**")
         for w in sorted(group, key=sort_key if cat != "personal" else lambda x: x["name"].casefold()):
             mark = STATUS_DOTS.get(w["status"], "")
             if cat == "personal":  # без места: его видят только владелец и командование в ветке

@@ -1000,7 +1000,7 @@ class OrderPickView(discord.ui.View):
         await on_order_button(interaction, oid, act)
 
 
-class OrdersResetModal(discord.ui.Modal, title="⚠️ Сброс заказов"):
+class OrdersResetModal(discord.ui.Modal, title="⚠️ Сброс заказов и техники"):
     confirm = discord.ui.TextInput(label="Для подтверждения напишите: СБРОС", max_length=10)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
@@ -1017,7 +1017,7 @@ class OrdersResetModal(discord.ui.Modal, title="⚠️ Сброс заказов
 
 
 async def reset_orders(client: discord.Client, user: discord.abc.User) -> str:
-    """Закрыть все открытые заказы и удалить их ветки (перед этим — резервная копия)."""
+    """Закрыть все открытые заказы и удалить их ветки, удалить всю технику (перед этим — резервная копия)."""
     note = ""
     try:
         from cogs.backup import send_backup
@@ -1051,13 +1051,23 @@ async def reset_orders(client: discord.Client, user: discord.abc.User) -> str:
         db.conn.execute("DELETE FROM meta WHERE key IN (?, ?)", (key, f"order_card:{oid}"))
     db.conn.commit()
     schedule_orders_list(client)
+    vehicles = 0
+    try:  # техника — тоже сбрасывается
+        from cogs import warehouses
+        for wh in [w for w in warehouses.db.all() if w["category"] == "vehicle"]:
+            await warehouses.delete_warehouse(client, user, wh)
+            vehicles += 1
+            await asyncio.sleep(0.5)
+    except Exception:
+        log.exception("Сброс техники")
     try:
         from cogs.consulate import archive
-        await archive(client, f"⚠️ <t:{int(time.time())}:f> · {user.mention} выполнил **сброс заказов**: "
-                              f"закрыто — {closed}, веток удалено — {threads}.")
+        await archive(client, f"⚠️ <t:{int(time.time())}:f> · {user.mention} выполнил **сброс Префектуры**: "
+                              f"заказов закрыто — {closed}, техники удалено — {vehicles}, веток удалено — {threads}.")
     except Exception:
         pass
-    return f"✅ Заказы сброшены: закрыто — **{closed}**, веток удалено — **{threads}**." + (f"\n{note}" if note else "")
+    return (f"✅ Префектура сброшена: заказов закрыто — **{closed}**, техники удалено — **{vehicles}**, "
+            f"веток заказов удалено — **{threads}**.") + (f"\n{note}" if note else "")
 
 
 async def join_order_threads(interaction: discord.Interaction, oids: list[int],
