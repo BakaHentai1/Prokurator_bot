@@ -792,15 +792,11 @@ class Registration(commands.Cog):
             dm_view,
         ):
             log.info("Не удалось написать в личку %s: личка закрыта", member)
-        # приветствие — в личной закрытой ветке: видят только новичок и офицеры (право «Управлять ветками»)
-        where = await application_thread(self.bot, member, "new", member.display_name) or channel
-        go = discord.ui.View()
-        go.add_item(discord.ui.Button(label="Регистратум", emoji="🏛️", url=channel.jump_url))
-        try:
-            greeting = await where.send(
+        try:  # коротко — в ветке Регистратума (не в общем чате); уберётся после анкеты
+            greeting = await channel.send(
                 f"🏛️ Ave, {member.mention}! Приветствуем тебя, воин. Назови себя — "
-                "пройди Регистратум, чтобы получить роль на сервере.",
-                view=go, allowed_mentions=discord.AllowedMentions(users=True),
+                "выбери кнопку в закреплённом меню, чтобы получить роль на сервере.",
+                allowed_mentions=discord.AllowedMentions(users=True),
             )
             remember_greeting(member.id, greeting)
             log.info("Поприветствовал новичка %s (%s)", member, member.id)
