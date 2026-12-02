@@ -1,8 +1,9 @@
-"""Форум — открытый чат. Раз в час бот напоминает: интел, скрины и сведения Легиона сюда не кидать.
+"""Форум — открытый чат. Раз в сутки бот напоминает: интел, скрины и сведения Легиона сюда не кидать.
 Старое напоминание удаляется, а если после него никто не писал — новое не публикуется."""
 import json
 import logging
 import os
+import time
 from typing import Optional
 
 import discord
@@ -54,6 +55,8 @@ async def post_reminder(client: discord.Client) -> None:
     if channel is None:
         return
     data = _load()
+    if time.time() - data.get("ts", 0) < 24 * 3600:
+        return  # раз в сутки (перезапуск бота не сбивает)
     old = data.get("reminder")
     if old and channel.last_message_id == old:
         return  # после прошлого напоминания тишина — не повторяемся
@@ -68,6 +71,7 @@ async def post_reminder(client: discord.Client) -> None:
         log.warning("Напоминание в Форуме: %s", e)
         return
     data["reminder"] = msg.id
+    data["ts"] = int(time.time())
     _save(data)
 
 
