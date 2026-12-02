@@ -1398,6 +1398,41 @@ async def _drop_pin_notices(where, bot_id: int) -> None:
         pass
 
 
+async def ping_panel_thread(client: discord.Client, thread: discord.Thread) -> None:
+    """Пинг ролей Префектуры в ветке панели: все, кто видит канал, попадают в ветку (пинг удаляется через минуту)."""
+    mentions = fabrum_plus_mentions(thread.guild)
+    if not mentions:
+        return
+    try:
+        msg = await thread.send(f"🏛️ {mentions} — здесь панель Префектуры: заказы и техника.",
+                                allowed_mentions=discord.AllowedMentions(roles=True))
+        from cogs.janitor import later
+        later(msg, 60)
+        db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_pinged', '1')")
+        db.conn.commit()
+    except discord.HTTPException as e:
+        log.warning("Пинг в ветке панели: %s", e)
+
+
+def has_fabrum_plus(member: discord.Member) -> bool:
+    ids = {config.FABRUM_ROLE_ID, config.CENTURION_ROLE_ID, config.LEGATE_ROLE_ID, config.SENATE_ROLE_ID,
+           config.CONSUL_ROLE_ID, config.PRINCEPS_ROLE_ID} - {0, None}
+    return any(r.id in ids or "префект" in r.name.casefold() for r in member.roles)
+
+
+async def panel_thread(client: discord.Client) -> Optional[discord.Thread]:
+    row = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_thread'").fetchone()
+    if not row:
+        return None
+    thread = client.get_channel(int(row[0]))
+    if thread is None:
+        try:
+            thread = await client.fetch_channel(int(row[0]))
+        except discord.HTTPException:
+            return None
+    return thread
+
+
 async def ensure_panel_thread(client: discord.Client, channel: discord.TextChannel) -> Optional[discord.Thread]:
     """Панель Префектуры живёт в отдельной ветке; в канале — закреплённая ссылка на неё, списки и оповещения."""
     from cogs.compact import prefecture_panel
@@ -1419,6 +1454,8 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
                 await thread.get_partial_message(int(prow[0])).edit(embed=panel_embed(), view=prefecture_panel()())
         except discord.HTTPException as e:
             log.warning("Ветка панели Префектуры: %s", e)
+        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'panel_pinged'").fetchone():
+            await ping_panel_thread(client, thread)  # один раз — для уже созданной ветки
         return thread
     try:
         starter = await channel.send(embed=discord.Embed(
@@ -1446,6 +1483,7 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
     db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_thread', ?)", (str(thread.id),))
     db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_msg', ?)", (str(panel.id),))
     db.conn.commit()
+    await ping_panel_thread(client, thread)
     await repost_orders_list(client)  # список — под ссылкой на панель
     return thread
 
@@ -1497,8 +1535,17 @@ class Prefecture(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        """Короткое оповещение в Префектуре, когда кто-то становится Фабрумом."""
-        if not config.FABRUM_ROLE_ID or after.guild.id != config.GUILD_ID:
+        """Новый Фабрум (и выше): тихо добавить в ветку панели + оповещение в Префектуре."""
+        if after.guild.id != config.GUILD_ID:
+            return
+        if has_fabrum_plus(after) and not has_fabrum_plus(before):
+            thread = await panel_thread(self.bot)
+            if thread is not None:
+                try:
+                    await thread.add_user(after)
+                except discord.HTTPException as e:
+                    log.warning("Не добавил %s в ветку панели: %s", after, e)
+        if not config.FABRUM_ROLE_ID:
             return
         had = any(r.id == config.FABRUM_ROLE_ID for r in before.roles)
         has = any(r.id == config.FABRUM_ROLE_ID for r in after.roles)
@@ -1508,9 +1555,11 @@ class Prefecture(commands.Cog):
         channel = self.bot.get_channel(channel_id) if channel_id else None
         if channel is None:
             return
+        thread = await panel_thread(self.bot)
+        where = f" Панель заказов — {thread.mention}." if thread is not None else ""
         try:
             await channel.send(f"🔧 {after.mention} повышен до <@&{config.FABRUM_ROLE_ID}>! "
-                               "Добро пожаловать в Префектуру — заказы и MPF ждут.",
+                               f"Добро пожаловать в Префектуру.{where}",
                                allowed_mentions=discord.AllowedMentions(users=True))
         except discord.HTTPException as e:
             log.error("Не удалось оповестить о новом Фабруме: %s", e)
