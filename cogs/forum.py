@@ -75,9 +75,42 @@ async def post_reminder(client: discord.Client) -> None:
     _save(data)
 
 
+async def open_forum(client: discord.Client) -> None:
+    """Форум открыт всем: видеть, писать, читать историю (и Плебеям до регистрации)."""
+    channel = forum_channel(client)
+    if channel is None:
+        return
+    data = _load()
+    if data.get("open_v1") == channel.id:
+        return
+    perms = dict(view_channel=True, send_messages=True, read_message_history=True,
+                 send_messages_in_threads=True, add_reactions=True, attach_files=True, embed_links=True)
+    targets = [channel.guild.default_role]
+    if config.NEWCOMER_ROLE_ID and channel.guild.get_role(config.NEWCOMER_ROLE_ID):
+        targets.append(channel.guild.get_role(config.NEWCOMER_ROLE_ID))
+    try:
+        for role in targets:
+            ow = channel.overwrites_for(role)
+            ow.update(**perms)
+            await channel.set_permissions(role, overwrite=ow, reason="Форум открыт всем")
+    except discord.Forbidden:
+        log.warning("Форум: у бота нет права «Управлять каналами/ролями» — права не выставлены")
+        return
+    except discord.HTTPException as e:
+        log.warning("Форум: права не выставлены: %s", e)
+        return
+    data["open_v1"] = channel.id
+    _save(data)
+    log.info("Форум открыт всем")
+
+
 class Forum(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        await open_forum(self.bot)
 
     async def cog_load(self) -> None:
         self.hourly.start()
