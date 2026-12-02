@@ -272,6 +272,33 @@ def order_thread_name(o: dict) -> str:
     return f"{prio} {o['destination'] or '—'} — {first}"[:100]
 
 
+STAGE_CHOICES = ["taken", "production", "shipped", "delivered"]
+
+
+def card_content(o: dict) -> str:
+    head = "🔴 Срочный заказ" if o["priority"] == "urgent" else "📦 Заказ"
+    return f"{head} · заказчик <@{o['author_id']}>"
+
+
+class OrderStage(discord.ui.DynamicItem[discord.ui.Select], template=r"ords:(?P<oid>[0-9]+)"):
+    """Всплывающее меню выбора этапа заказа."""
+
+    def __init__(self, oid: int, current: str = "new") -> None:
+        options = [discord.SelectOption(label=STATUSES[st][0], value=st, default=(st == current or
+                                                                               (current == "new" and st == "taken")))
+                   for st in STAGE_CHOICES]
+        super().__init__(discord.ui.Select(placeholder="📊 Этап заказа", options=options, row=1,
+                                           custom_id=f"ords:{oid}"))
+        self.oid = oid
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Select, match, /):
+        return cls(int(match["oid"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await on_order_button(interaction, self.oid, "to" + interaction.data["values"][0])
+
+
 class OrderButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ord:(?P<oid>[0-9]+):(?P<act>[a-z]+)"):
     def __init__(self, oid: int, act: str, label: Optional[str] = "…", emoji: Optional[str] = None,
                  style: discord.ButtonStyle = discord.ButtonStyle.secondary, row: Optional[int] = None) -> None:
@@ -293,20 +320,14 @@ BACK = {"production": "taken", "shipped": "production"}
 
 
 def order_view(o: dict) -> Optional[discord.ui.View]:
-    """Принять · Отказаться · ◀️ этап ▶️ · Удалить."""
+    """Принять · Отказаться · Удалить, ниже — меню этапа."""
     if o["status"] not in OPEN:
         return None
     view = discord.ui.View(timeout=None)
     view.add_item(OrderButton(o["id"], "take", "Принять", "🙋", discord.ButtonStyle.success, 0))
     view.add_item(OrderButton(o["id"], "drop", "Отказаться", "↩️", discord.ButtonStyle.secondary, 0))
-    back = OrderButton(o["id"], "back", None, "◀️", discord.ButtonStyle.primary, 0)
-    back.item.disabled = o["status"] not in BACK
-    view.add_item(back)
-    stat = OrderButton(o["id"], "stat", STATUSES[o["status"]][0], None, discord.ButtonStyle.secondary, 0)
-    stat.item.disabled = True
-    view.add_item(stat)
-    view.add_item(OrderButton(o["id"], "fwd", None, "▶️", discord.ButtonStyle.primary, 0))
-    view.add_item(OrderButton(o["id"], "cancel", "Удалить", "🗑️", discord.ButtonStyle.danger, 1))
+    view.add_item(OrderButton(o["id"], "cancel", "Удалить", "🗑️", discord.ButtonStyle.danger, 0))
+    view.add_item(OrderStage(o["id"], o["status"]))
     return view
 
 
@@ -350,7 +371,14 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
             await interaction.response.defer()
             return
         else:
-            if act == "back":
+            if act.startswith("to"):  # выбор из меню
+                new = act[2:]
+                if new == "taken" and not takers and user.id == o["author_id"]:
+                    new = "new"
+                if new == o["status"] or (new == "taken" and o["status"] == "new"):
+                    await interaction.response.defer()
+                    return
+            elif act == "back":
                 new = BACK.get(o["status"])
                 if new == "taken" and not takers:
                     new = "new"
@@ -426,8 +454,7 @@ async def create_order_thread(client: discord.Client, o: dict, channel) -> None:
         pass
     try:
         card = await thread.send(
-            content=(f"{'🔴 Срочный заказ' if o['priority'] == 'urgent' else '📦 Новый заказ'} · заказчик <@{o['author_id']}>\n"
-                     "Здесь обсуждаем заказ. 🙋 принять · ↩️ отказаться · ◀️ ▶️ этап · 🗑️ удалить."),
+            content=card_content(o),
             embed=order_embed(o), view=order_view(o),
             allowed_mentions=discord.AllowedMentions.none())
         try:  # заказчика — в ветку без пинга
@@ -472,7 +499,9 @@ async def refresh_order_card(client: discord.Client, o: dict, skip_message_id: O
     if thread is None or not row or int(row[0]) == skip_message_id:
         return
     try:
-        await thread.get_partial_message(int(row[0])).edit(embed=order_embed(o), view=order_view(o))
+        await thread.get_partial_message(int(row[0])).edit(content=card_content(o), embed=order_embed(o),
+                                                           view=order_view(o),
+                                                           allowed_mentions=discord.AllowedMentions.none())
         if thread.name != order_thread_name(o):
             await thread.edit(name=order_thread_name(o))
     except discord.HTTPException:
@@ -565,8 +594,7 @@ async def restore_order(interaction: discord.Interaction, oid: int) -> None:
                 pass
         try:
             card = await thread.send(
-                content=f"↩️ Заказ возвращён ({user.mention}) · заказчик <@{o['author_id']}>\n"
-                        "🙋 принять · ↩️ отказаться · ◀️ ▶️ этап · 🗑️ удалить.",
+                content=f"↩️ Заказ возвращён ({user.mention}) · заказчик <@{o['author_id']}>",
                 embed=order_embed(o), view=order_view(o), allowed_mentions=discord.AllowedMentions.none())
             db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_card:{oid}", str(card.id)))
             db.conn.commit()
@@ -1614,8 +1642,8 @@ class Prefecture(commands.Cog):
             db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('orders_cards_removed2', '1')")
             db.conn.commit()
         await ensure_panel_thread(self.bot, channel)
-        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'order_cards_v2'").fetchone():
-            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('order_cards_v2', '1')")
+        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'order_cards_v3'").fetchone():
+            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('order_cards_v3', '1')")
             db.conn.commit()
             for o in db.open_orders():  # новые карточки в ветках заказов
                 await refresh_order_card(self.bot, o)
@@ -1740,6 +1768,6 @@ async def setup(bot: commands.Bot) -> None:
     global db, mpf
     db = DB(DB_PATH)
     mpf = MpfDB(db.conn)
-    bot.add_dynamic_items(OrderButton, MpfButton, OrderRestore)
+    bot.add_dynamic_items(OrderButton, OrderStage, MpfButton, OrderRestore)
     bot.add_view(PrefecturePanel())
     await bot.add_cog(Prefecture(bot))
