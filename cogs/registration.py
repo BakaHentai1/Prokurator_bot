@@ -506,13 +506,33 @@ async def submit_application(
     embed.set_thumbnail(url=user.display_avatar.url)
     for name, value, inline in fields:
         embed.add_field(name=name, value=value or "—", inline=inline)
-    embed.add_field(name=STATUS_FIELD, value=STATUS_PENDING, inline=False)
     embed.set_footer(text=f"ID заявителя: {user.id}")
 
-    try:  # пинг старших офицеров, выдающих роли
-        message = await channel.send(content=f"📜 Новая заявка — {reviewer_mentions()}".strip(),
-                                     embed=embed, view=ReviewView(),
-                                     allowed_mentions=discord.AllowedMentions(roles=True))
+    auto = kind == "warden" and isinstance(user, discord.Member)
+    if auto:  # варден — без подтверждения: все роли снимаются, выдаётся роль варденов
+        guild = user.guild
+        warden = guild.get_role(config.WARDEN_ROLE_ID or 0)
+        try:
+            top = guild.me.top_role
+            old = [r for r in user.roles if not r.is_default() and not r.managed and r < top and r != warden]
+            if old:
+                await user.remove_roles(*old, reason="Стал варденом")
+            if warden is not None:
+                await user.add_roles(warden, reason="Стал варденом (без подтверждения)")
+            status = "🛡️ Роль варденов выдана автоматически" + (
+                f"\nСнято: {', '.join(r.mention for r in old)}" if old else "")
+            embed.color = COLOR_APPROVED
+        except discord.HTTPException as e:
+            status = f"⚠️ Роль не выдана: {e}"[:1000]
+        embed.add_field(name=STATUS_FIELD, value=status[:1024], inline=False)
+    else:
+        embed.add_field(name=STATUS_FIELD, value=STATUS_PENDING, inline=False)
+
+    try:  # пинг старших офицеров, выдающих роли (варден — просто карточка-уведомление)
+        message = await channel.send(
+            content="🛡️ Новый варден" if auto else f"📜 Новая заявка — {reviewer_mentions()}".strip(),
+            embed=embed, view=None if auto else ReviewView(),
+            allowed_mentions=discord.AllowedMentions(roles=not auto))
     except discord.Forbidden:
         log.error("Нет прав писать в канал анкет")
         await interaction.followup.send(
@@ -522,7 +542,7 @@ async def submit_application(
 
     data = load_data()
     data[str(user.id)] = {
-        "status": "pending",
+        "status": "approved" if auto else "pending",
         "kind": kind,
         "message_id": message.id,
         "principia": channel.id,
@@ -541,6 +561,7 @@ async def submit_application(
     await drop_personal_thread(interaction.client, user.id)  # приветственная ветка больше не нужна
 
     await interaction.followup.send(
+        "🛡️ Готово — тебе выдана роль варденов." if auto else
         "✅ Анкета отправлена! Офицеры Легиона рассмотрят её и ответят в личные сообщения. "
         "Не закрывайте личку от участников сервера.",
         ephemeral=True,
