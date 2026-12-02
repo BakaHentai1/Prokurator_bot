@@ -6,8 +6,7 @@
    Зов удаляется, когда человек подал заявку или ушёл с сервера.
 1. /регистратум — пересоздать ветку с меню.
 2. Новичок жмёт кнопку и заполняет анкету.
-3. На каждую анкету — закрытая ветка в Форуме (заявитель + проверяющие) с кнопками «Принять» / «Отклонить».
-   После решения ветка закрывается и удаляется через час, копия карточки — в Инвентариум.
+3. Анкета уходит в ветку «Принципия» в Сенате (пинг офицеров, выдающих роли) с кнопками «Принять» / «Отклонить».
 4. Решение принимает человек с ролью рецензента. При принятии бот выдаёт роль
    легионера и пишет новичку в личку; при отказе — сообщает причину.
 """
@@ -166,8 +165,9 @@ async def principia(client: discord.Client):
     try:
         thread = await senate.create_thread(name=PRINCIPIA_NAME, auto_archive_duration=10080,
                                             type=discord.ChannelType.public_thread, reason="Принципия")
-        await thread.send("📜 **Принципия** — сюда приходят анкеты новичков, союзников и варденов. "
-                          "Решение — кнопками под карточкой.")
+        await thread.send(f"📜 **Принципия** — сюда приходят анкеты новичков, союзников и варденов. "
+                          f"Решение — кнопками под карточкой.\n{reviewer_mentions()}",
+                          allowed_mentions=discord.AllowedMentions(roles=True))
     except discord.HTTPException as e:
         log.error("Ветка Принципии не создана: %s", e)
         return client.get_channel(config.FORMS_CHANNEL_ID)
@@ -183,22 +183,13 @@ async def principia(client: discord.Client):
     return thread
 
 
-async def drop_principia(client: discord.Client) -> None:
-    """Ветка «Принципия» больше не нужна — заявки живут в своих ветках. Удаляем, если в ней нет ждущих анкет."""
-    data = _threads()
-    if not data.get("principia"):
-        return
-    if any(a.get("status") == "pending" and not a.get("thread_id") for a in load_data().values()):
-        return  # старые анкеты ещё ждут решения — подождём
-    thread = await _get_thread(client, "principia")
-    if thread is not None:
-        try:
-            await thread.delete()
-        except discord.HTTPException as e:
-            log.warning("Принципия не удалена: %s", e)
-            return
-    data.pop("principia", None)
-    _save_threads(data)
+def reviewer_mentions() -> str:
+    """Старшие офицеры, которые выдают роли (проверяющие + Принцепс и Консулы)."""
+    ids = []
+    for r in list(config.REVIEWER_ROLE_IDS) + [config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID]:
+        if r and r not in ids:
+            ids.append(r)
+    return " ".join(f"<@&{r}>" for r in ids)
 
 
 KIND_ICON = {"member": "📜", "ally": "🤝", "warden": "🛡️"}
@@ -388,14 +379,12 @@ async def submit_application(
     """Публикует анкету в канале анкет с кнопками «Принять» / «Отклонить»."""
     await interaction.response.defer(ephemeral=True, thinking=True)
     user = interaction.user
-    channel = await application_thread(interaction.client, user, kind, nickname)
-    if channel is None:  # нет Форума — по-старому
-        try:
-            channel = await principia(interaction.client)
-        except discord.HTTPException:
-            channel = None
+    try:
+        channel = await principia(interaction.client)
+    except discord.HTTPException:
+        channel = None
     if channel is None:
-        log.error("Не найдено, куда слать анкеты")
+        log.error("Не найдено, куда слать анкеты (Принципия)")
         await interaction.followup.send("Не удалось отправить анкету. Сообщите офицерам.", ephemeral=True)
         return
 
@@ -411,13 +400,10 @@ async def submit_application(
     embed.add_field(name=STATUS_FIELD, value=STATUS_PENDING, inline=False)
     embed.set_footer(text=f"ID заявителя: {user.id}")
 
-    reviewers = " ".join(f"<@&{r}>" for r in config.REVIEWER_ROLE_IDS if r)
-    content = f"{user.mention}, твоя анкета здесь. Офицеры ответят в этой ветке." + (
-        f"\n{reviewers} — новая заявка." if reviewers else "")
-    try:  # упоминание ролей добавляет проверяющих в закрытую ветку
-        message = await channel.send(content=content if isinstance(channel, discord.Thread) else None,
+    try:  # пинг старших офицеров, выдающих роли
+        message = await channel.send(content=f"📜 Новая заявка — {reviewer_mentions()}".strip(),
                                      embed=embed, view=ReviewView(),
-                                     allowed_mentions=discord.AllowedMentions(users=True, roles=True))
+                                     allowed_mentions=discord.AllowedMentions(roles=True))
     except discord.Forbidden:
         log.error("Нет прав писать в канал анкет")
         await interaction.followup.send(
@@ -430,7 +416,6 @@ async def submit_application(
         "status": "pending",
         "kind": kind,
         "message_id": message.id,
-        "thread_id": channel.id if isinstance(channel, discord.Thread) else None,
         "nickname": nickname,
         "submitted_at": datetime.now(timezone.utc).isoformat(),
         "fields": {name: value for name, value, _ in fields if value},
@@ -443,9 +428,11 @@ async def submit_application(
     except Exception:
         log.exception("Проверка чёрного списка не удалась")
     await delete_greeting(interaction.client, user.id)
+    await drop_personal_thread(interaction.client, user.id)  # приветственная ветка больше не нужна
 
     await interaction.followup.send(
-        f"✅ Анкета отправлена — {channel.mention}. Офицеры ответят там и в личные сообщения.",
+        "✅ Анкета отправлена! Офицеры Легиона рассмотрят её и ответят в личные сообщения. "
+        "Не закрывайте личку от участников сервера.",
         ephemeral=True,
     )
 
@@ -854,7 +841,7 @@ class Registration(commands.Cog):
             thread = await registratum(self.bot)
             if isinstance(thread, discord.Thread):
                 await ensure_forum_link(self.bot, thread)
-            await drop_principia(self.bot)
+            await principia(self.bot)
         except Exception:
             log.exception("Ветки Регистратума / Принципии")
 
