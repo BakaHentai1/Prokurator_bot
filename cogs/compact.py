@@ -28,12 +28,14 @@ class MenuPanel(discord.ui.View):
 
     def __init__(self) -> None:
         super().__init__(timeout=None)
-        select = discord.ui.Select(
-            placeholder=self.placeholder, custom_id=self.menu_id,
-            options=[discord.SelectOption(label=label, emoji=emoji, value=name) for label, emoji, name in self.options],
-        )
-        select.callback = self._on_select
-        self.add_item(select)
+        if self.options:
+            select = discord.ui.Select(
+                placeholder=self.placeholder, custom_id=self.menu_id,
+                options=[discord.SelectOption(label=label, emoji=emoji, value=name)
+                         for label, emoji, name in self.options],
+            )
+            select.callback = self._on_select
+            self.add_item(select)
         if self.button:
             label, emoji, name, custom_id = self.button
             btn = discord.ui.Button(label=label, emoji=emoji, style=discord.ButtonStyle.success, custom_id=custom_id)
@@ -59,6 +61,7 @@ def consulate_panel() -> type[MenuPanel]:
         options = [
             ("Текущие голосования", "📋", "active"),
             ("Новая операция", "⚔️", "new_op"),
+            ("Сбор на добычу", "⛏️", "gathering"),
             ("Новое голосование", "🗳️", "new_poll"),
             ("Новый эдикт", "📜", "new_edict"),
             ("Выборы", "🏛️", "new_election"),
@@ -100,14 +103,34 @@ def prefecture_panel() -> type[MenuPanel]:
             ("Калькулятор", "🧮", "calculator", "pref:calc"),
             ("Не нажимать!!!", "⚠️", "reset_orders", "pref:reset"),
         ]
-        options = [
-            ("Сбор на добычу (офицеры)", "⛏️", "gathering"),
-        ]
+        options = []  # «Сбор на добычу» переехал в меню Консулата
     return PrefectureMenu
 
 
 class Compact(commands.Cog):
-    pass
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.done = False
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Закреплённая панель Консулата получает актуальное меню (без повторной публикации)."""
+        if self.done:
+            return
+        self.done = True
+        import config
+        from cogs.janitor import edit_cached
+        channel = self.bot.get_channel(config.CONSULATE_CHANNEL_ID or 0)
+        if channel is None:
+            return
+        try:
+            for msg in await channel.pins():
+                ids = {getattr(c, "custom_id", None) for row in msg.components for c in getattr(row, "children", [])}
+                if msg.author.id == self.bot.user.id and "cons:menu" in ids:
+                    await edit_cached(msg, view=consulate_panel()())
+        except discord.HTTPException as e:
+            import logging
+            logging.getLogger("compact").warning("Панель Консулата не обновлена: %s", e)
 
 
 async def setup(bot: commands.Bot) -> None:
@@ -116,4 +139,4 @@ async def setup(bot: commands.Bot) -> None:
             bot.add_view(factory()())
         except Exception:
             pass
-    await bot.add_cog(Compact())
+    await bot.add_cog(Compact(bot))

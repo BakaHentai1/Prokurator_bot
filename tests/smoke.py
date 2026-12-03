@@ -590,6 +590,17 @@ async def t_purge():
     assert labels == ["Напомнить", "Разжаловать"], labels
 
 
+@check("Сбор на добычу — в меню Консулата, в Префектуре его нет")
+async def t_gather_menu():
+    import cogs.compact as C
+    cons = [o.value for o in C.consulate_panel()().children[0].options]
+    assert "gathering" in cons, cons
+    pref = C.prefecture_panel()()
+    assert not any(isinstance(c, discord.ui.Select) for c in pref.children)
+    from cogs.consulate import ConsulatePanel
+    assert callable(getattr(ConsulatePanel(), "gathering"))
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess

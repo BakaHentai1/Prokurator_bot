@@ -483,6 +483,15 @@ class ConsulatePanel(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
 
+    async def gathering(self, interaction: discord.Interaction) -> None:
+        """Пункт меню «Сбор на добычу» (раньше был в Префектуре) — объявляют офицеры."""
+        from cogs.industry import GatheringForm
+        from cogs.prefecture import is_officer, no_rights
+        if not is_officer(interaction.user):
+            await no_rights(interaction, "⛔ Сборы объявляют офицеры.")
+            return
+        await interaction.response.send_modal(GatheringForm())
+
     @discord.ui.button(label="Новое голосование", emoji="🗳️", style=discord.ButtonStyle.success, custom_id="cons:poll")
     async def new_poll(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not can_create(interaction.user):
