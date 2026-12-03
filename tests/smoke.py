@@ -698,8 +698,12 @@ async def t_damage():
     finally:
         DM.kill_embed = orig
     assert seen == [("150mm", "Trench (T3)")], seen
-    labels = [getattr(c, "label", "") for c in C.prefecture_panel()().children]
-    assert "Урон" in labels, labels
+    import cogs.legion as LG
+    assert "damage" in [o.value for o in LG.LegionPanel().menu.options]
+    assert DM.resolve("солдат", "t") == "Warden" and "бронежилете" in DM.answer("7.62", "солдат").description
+    for mode in ("pve", "pvp"):
+        mm = DM.DamageModal(mode)
+        assert len(mm.w_pick.options) <= 25 and len(mm.t_pick.options) <= 25 and mm.w_pick.options and mm.t_pick.options
 
 
 @check("Все модули загружаются в бота")

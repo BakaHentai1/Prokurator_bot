@@ -1004,6 +1004,7 @@ MENU = [
     ("report", "Связь с командованием", "📨"),
     ("proposal", "Предложение Легиону", "💡"),
     ("breakwar", "Брейквар", "🏖️"),
+    ("damage", "Калькулятор урона", "💥"),
     ("help", "Помощь", "❓"),
 ]
 
@@ -1060,6 +1061,9 @@ class LegionPanel(discord.ui.View):
             vac = profiles.db.vacation(user.id)
             text = (f"🏖️ Вы в брейкваре до <t:{vac['until']}:D>." if vac else "🏖️ Брейквар — отметить отсутствие.")
             await say(interaction, text, view=BreakwarView(bool(vac)))
+        elif choice == "damage":
+            from cogs.damage import ModeView, mode_embed
+            await say(interaction, embed=mode_embed(), view=ModeView())
         elif choice == "help":
             from cogs.help import build_help
             await say(interaction, embed=build_help(user))
@@ -1076,6 +1080,28 @@ def panel_embed() -> discord.Embed:
 class Legion(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._refreshed = False
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Закреплённая панель Легиона получает актуальное меню (новые пункты), без повторной публикации."""
+        if self._refreshed:
+            return
+        self._refreshed = True
+        from cogs.janitor import edit_cached
+        guild = self.bot.get_guild(config.GUILD_ID)
+        if guild is None:
+            return
+        channels = [c for c in guild.text_channels
+                    if c.id == config.LEGION_CHAT_CHANNEL_ID or "легион" in c.name.casefold()]
+        for ch in channels:
+            try:
+                for m in await ch.pins():
+                    ids = {getattr(c, "custom_id", None) for row in m.components for c in getattr(row, "children", [])}
+                    if m.author.id == self.bot.user.id and "leg:menu" in ids:
+                        await edit_cached(m, embed=panel_embed(), view=LegionPanel())
+            except discord.HTTPException as e:
+                log.warning("Панель Легиона в #%s не обновлена: %s", ch, e)
 
     @app_commands.command(name="легион", description="Опубликовать и закрепить панель Легиона в этом канале")
     @app_commands.default_permissions(administrator=True)

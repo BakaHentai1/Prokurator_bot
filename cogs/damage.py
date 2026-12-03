@@ -53,6 +53,11 @@ RU_WEAPONS = [
     (r"торпед\w*", "quillback torpedo"), (r"(?<![а-я])бт(?![а-я])", "75mm"),
 ]
 RU_TARGETS = [
+    (r"солдат\w*|пехот\w*|игрок\w*|боец\w*|бойц\w*|вард(?:ен|ов|ен[аы])?(?![а-я])", "warden"),
+    (r"малло\w*|малой", "mulloy lpc"), (r"кинг\s*спайр\w*|разведтанк\w*", "king spire"), (r"хайве\w*", "highwayman"),
+    (r"чифт\w*", "silverhand chieftain"), (r"фальконер\w*", "balfour falconer"), (r"коллинз\w*", "collins cannon"),
+    (r"блэкгард\w*", "ronan blackguard"), (r"блэкстил\w*|фрегат\w*", "blacksteele"), (r"накки", "nakki"),
+    (r"каллахан\w*", "callahan"), (r"мерси", "mercy"),
     (r"угл\w*\s*бункер\w*|бункер\w*\s*угл\w*", "bunker corner"), (r"рамп\w*|пандус\w*", "bunker ramp"),
     (r"бункер\w*\s*баз\w*|(?<![а-я])бб(?![а-я])", "bunker base"), (r"бункер\w*", "bunker square"),
     (r"транш\w*|окоп\w*", "trench"), (r"стен\w*", "wall"), (r"ворот\w*", "gate"),
@@ -264,10 +269,14 @@ def kill_embed(weapon: str, target: str, tier: Optional[int] = None) -> discord.
         else:
             lines.append(f"💥 {fmt(d)} за попадание ({fmt(float(w['Damage']))} − {round(cut * 100)}%)")
             lines.append(f"☠️ Уничтожить: **{hits(health, d, var)}**")
+            if target in ("Warden", "Colonial") and w["DamageType"] == "LightKinetic":
+                lines.append(f"🦺 В бронежилете (−55 %, дальше 30 м): **{hits(health, d * 0.45, var)}**")
+                lines.append(f"🛡️ В кирасе (−80 %, дальше 30 м): **{hits(health, d * 0.2, var)}**")
             if t.get("ObjectType") == "Vehicles" and t.get("Disable Level") not in (None, "", "0"):
                 disable = health * (1.005 - float(t["Disable Level"]))
                 lines.append(f"🔧 Вывести из строя: **{hits(disable, d, var)}**")
-    e = discord.Embed(title=f"🎯 {t.get('Name', target)}", color=discord.Color.dark_red(),
+    name = "Солдат (пехота)" if target in ("Warden", "Colonial") else t.get("Name", target)
+    e = discord.Embed(title=f"🎯 {name}", color=discord.Color.dark_red(),
                       description=f"Оружие: **{w.get('Name', weapon)}**\n{head}\n\n" + "\n".join(lines))
     if var:
         e.set_footer(text="Разброс: снаряд может недобрать до 5 % урона. Данные — AedileBot (AGPL-3.0).")
@@ -371,28 +380,54 @@ def answer(weapon_text: str, target_text: str) -> discord.Embed:
     return kill_embed(weapon, target, tier_of(target_text))
 
 
-QUICK_WEAPONS = [  # (подпись, запись Aedile) — самое ходовое для выпадающего списка
+# Списки для выбора (подпись, запись Aedile). PvE — постройки, PvP — техника, корабли и пехота врага.
+PVE_WEAPONS = [
     ("120мм", "120mm"), ("150мм", "150mm"), ("300мм (Storm Cannon)", "300mm"), ("250мм Purity", "250mm “Purity“ Shell"),
-    ("250мм Fury", "250mm “Fury“ Shell"), ("Мина миномёта", "Mortar Shell"), ("68мм", "68mm"), ("40мм", "40mm"),
-    ("30мм", "30mm"), ("75мм (БТ)", "75mm"), ("94.5мм", "94.5mm"), ("РПГ", "RPG"), ("AP/RPG", "AP/RPG"),
-    ("ARC/RPG", "ARC/RPG"), ("Ignifist 30", "Ignifist 30"), ("Липкая бомба", "Anti-Tank Sticky Bomb"),
-    ("Тремола", "Tremola Grenade GPb-1"), ("Маммон", "Mammon 91-b"), ("Сачел (Alligator)", "Alligator Charge"),
-    ("Hydra's Whisper", "Hydra’s Whisper"), ("Havoc Charge", "Havoc Charge Detonator"), ("12.7мм", "12.7mm"),
-    ("14.5мм", "14.5mm"), ("20мм", "20mm"), ("ПТ-мина", "Abisme AT-99 Mine"),
+    ("250мм Fury", "250mm “Fury“ Shell"), ("Мина миномёта", "Mortar Shell"), ("Сачел (Alligator)", "Alligator Charge"),
+    ("Hydra's Whisper", "Hydra’s Whisper"), ("Havoc Charge", "Havoc Charge Detonator"), ("Shatter Missile", "Shatter Missile"),
+    ("75мм (БТ)", "75mm"), ("94.5мм", "94.5mm"), ("68мм", "68mm"), ("40мм", "40mm"), ("30мм", "30mm"),
+    ("РПГ", "RPG"), ("Тремола", "Tremola Grenade GPb-1"), ("Маммон", "Mammon 91-b"), ("12.7мм", "12.7mm"),
+    ("Снаряд гаубичного гарнизона", "Howitzer Garrison Shell"), ("3C-HE ракета", "3C-High Explosive Rocket"),
+    ("Огнемёт (танк)", "Flame Ammo"), ("Зажигательная мина", "Incendiary Mortar Shell"),
+    ("Береговое орудие", "Coastal Gun Shell"), ("Корабельный снаряд", "Large Ship AI Shell"),
 ]
-QUICK_TARGETS = [
+PVE_TARGETS = [
     ("Траншея Т1", "Trench (T1)"), ("Траншея Т2", "Trench (T2)"), ("Траншея Т3", "Trench (T3)"),
     ("Бункер Т1 (секция)", "Bunker Square (T1)"), ("Бункер Т2 (секция)", "Bunker Square (T2)"),
-    ("Бункер Т3 (секция)", "Bunker Square (T3)"), ("Бункер-база Т3", "Bunker Base (T3)"),
-    ("Стена Т2", "Wall (T2)"), ("Стена Т3", "Wall (T3)"), ("Ратуша (Т1–Т3)", "Town Base (Town Centre)"),
+    ("Бункер Т3 (секция)", "Bunker Square (T3)"), ("Бункер-база Т2", "Bunker Base (T2)"),
+    ("Бункер-база Т3", "Bunker Base (T3)"), ("Стена Т1", "Wall (T1)"), ("Стена Т2", "Wall (T2)"), ("Стена Т3", "Wall (T3)"),
+    ("Ратуша (Т1–Т3)", "Town Base (Town Centre)"), ("Почта (Т1–Т3)", "Town Base (Post Office)"),
     ("Сейфхаус", "Safe House"), ("Пулемётный гарнизон Т3", "Machine Gun Garrison (T3)"),
     ("Гаубичный гарнизон Т3", "Artillery Garrison (T3)"), ("ПТ-гарнизон Т3", "AT Gun Garrison (T3)"),
-    ("Фабрика", "Factory"), ("Переработка", "Refinery"), ("Склад (Storage Depot)", "Storage Depot"),
-    ("Флуд (БТ В)", "Battle Tank Flood"), ("Предатор (СТ В)", "Cullen Predator Mk. III"),
-    ("Сильверхенд (МПТ В)", "Silverhand - Mk. IV (SvH)"), ("Аутло (крейсер В)", "Gallagher Outlaw Mk. II (Cruiser)"),
-    ("Девитт (ЛТ В)", "Devitt Mark III (LT)"), ("Вдова (ПТ-САУ В)", "Noble Widow MK. XIV (HTD)"),
-    ("О'Брайен (бронеавто В)", "O’Brien v.110 (AC)"), ("Ниска (полугусеничный В)", "Niska Mk. I Gun Motor Carriage (HT/MGHT)"),
+    ("Наблюдательный бункер Т3", "Observation Bunker (T3)"), ("Шторм-пушка", "Storm Cannon 1x1"),
+    ("Интел-центр", "Intelligence Center 1x1"), ("Фабрика", "Factory"), ("Склад (Storage Depot)", "Storage Depot"),
+    ("Сипорт", "Seaport"), ("Релик (средний)", "Medium Relic Base"), ("Вышка", "Watchtower"),
 ]
+PVP_WEAPONS = [
+    ("7.62мм", "7.62mm"), ("7.92мм", "7.92mm"), ("9мм", "9mm"), ("8мм", "8mm"), (".44", ".44"), ("Дробь", "Buckshot"),
+    ("12.7мм", "12.7mm"), ("14.5мм", "14.5mm"), ("20мм", "20mm"), ("30мм", "30mm"), ("40мм", "40mm"), ("68мм", "68mm"),
+    ("75мм (БТ)", "75mm"), ("94.5мм", "94.5mm"), ("РПГ", "RPG"), ("AP/RPG", "AP/RPG"), ("ARC/RPG", "ARC/RPG"),
+    ("Ignifist 30", "Ignifist 30"), ("Липкая бомба", "Anti-Tank Sticky Bomb"), ("Маммон", "Mammon 91-b"),
+    ("Тремола", "Tremola Grenade GPb-1"), ("Бомастон", "Bomastone Grenade"), ("ПТ-мина", "Abisme AT-99 Mine"),
+    ("120мм", "120mm"), ("150мм", "150mm"),
+]
+PVP_TARGETS = [
+    ("Солдат (пехота)", "Warden"), ("Флуд (БТ)", "Battle Tank Flood"), ("Предатор (супертанк)", "Cullen Predator Mk. III"),
+    ("Стейн (БТ-арта)", "Flood Mk. IX Stain"), ("Сильверхенд (МПТ)", "Silverhand - Mk. IV (SvH)"),
+    ("Чифтен (МПТ-250)", "Silverhand Chieftain - Mk. VI (SvB)"), ("Аутло (крейсер)", "Gallagher Outlaw Mk. II (Cruiser)"),
+    ("Хайвеймен (крейсер)", "Gallagher Highwayman Mk. III"), ("Девитт (ЛТ)", "Devitt Mark III (LT)"),
+    ("Айронхайд (ЛТ)", "Devitt Ironhide Mk. IV"), ("Вдова (ПТ-САУ)", "Noble Widow MK. XIV (HTD)"),
+    ("Кинг Спайр (разведтанк)", "King Spire Mk. I (MGST)"), ("О'Брайен (бронеавто)", "O’Brien v.110 (AC)"),
+    ("Ниска (полугусеничный)", "Niska Mk. I Gun Motor Carriage (HT/MGHT)"), ("Маллой (БТР)", "Mulloy LPC (APC)"),
+    ("Грузовик Dunne", "Dunne Transport (Truck)"), ("Джип Drummond", "Drummond 100a (Warden LUV)"),
+    ("Пушка Collins 68мм", "Collins Cannon 68mm (FAT)"), ("Ганбот Ronan", "74b-1 Ronan Gunship (GB)"),
+    ("Блэкгард (осадный катер)", "81f-f Ronan Blackguard"), ("Фрегат Blacksteele", "Blacksteele"),
+    ("Подлодка Nakki", "Nakki Class Submarine"), ("Линкор Callahan", "Callahan Class Battleship"),
+    ("Авианосец Mercy", "Mercy"), ("Фальконер 250мм", "Balfour Falconer 250mm"),
+]
+QUICK_WEAPONS, QUICK_TARGETS = PVE_WEAPONS, PVE_TARGETS  # для старых ссылок
+MODES = {"pve": ("🏰 PvE — постройки", PVE_WEAPONS, PVE_TARGETS, "траншея т3 · ратуша т3 · бункер т3 12 секций 2 пулемёта"),
+         "pvp": ("⚔️ PvP — техника, корабли, пехота", PVP_WEAPONS, PVP_TARGETS, "флуд · сильвер · солдат · эсминец вардов")}
 
 
 def _quick(items: list, placeholder: str) -> discord.ui.Select:
@@ -400,27 +435,28 @@ def _quick(items: list, placeholder: str) -> discord.ui.Select:
         discord.SelectOption(label=label, value=str(i)) for i, (label, key) in enumerate(items)][:25])
 
 
-class DamageModal(discord.ui.Modal, title="Калькулятор урона"):
+class DamageModal(discord.ui.Modal):
     """Выберите из списка или впишите своё (вписанное важнее)."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.w_pick = _quick([x for x in QUICK_WEAPONS if x[1] in WEAPONS], "Выбрать оружие…")
+    def __init__(self, mode: str = "pve") -> None:
+        title, weapons, targets, hint = MODES.get(mode, MODES["pve"])
+        super().__init__(title=f"Калькулятор урона · {mode.upper()}")
+        self.weapons = [x for x in weapons if x[1] in WEAPONS]
+        self.targets = [x for x in targets if x[1] in TARGETS]
+        self.w_pick = _quick(self.weapons, "Выбрать оружие…")
         self.add_item(discord.ui.Label(text="Чем стреляем — из списка", component=self.w_pick))
         self.weapon = discord.ui.TextInput(label="…или впишите оружие", max_length=60, required=False,
                                            placeholder="150мм, пурити, 68мм, рпг, сачел, 40мм…")
         self.add_item(self.weapon)
-        self.t_pick = _quick([x for x in QUICK_TARGETS if x[1] in TARGETS], "Выбрать цель…")
+        self.t_pick = _quick(self.targets, "Выбрать цель…")
         self.add_item(discord.ui.Label(text="По чему — из списка", component=self.t_pick))
         self.target = discord.ui.TextInput(label="…или впишите цель", max_length=100, required=False,
-                                           placeholder="ратуша т3 · флуд · бункер т3 12 секций 2 пулемёта")
+                                           placeholder=hint[:100])
         self.add_item(self.target)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        weapons = [x for x in QUICK_WEAPONS if x[1] in WEAPONS]
-        targets = [x for x in QUICK_TARGETS if x[1] in TARGETS]
-        w_text = self.weapon.value.strip() or (weapons[int(self.w_pick.values[0])][1] if self.w_pick.values else "")
-        t_text = self.target.value.strip() or (targets[int(self.t_pick.values[0])][1] if self.t_pick.values else "")
+        w_text = self.weapon.value.strip() or (self.weapons[int(self.w_pick.values[0])][1] if self.w_pick.values else "")
+        t_text = self.target.value.strip() or (self.targets[int(self.t_pick.values[0])][1] if self.t_pick.values else "")
         if not w_text or not t_text:
             await interaction.response.send_message("Выберите или впишите и оружие, и цель.", ephemeral=True)
             return
@@ -429,6 +465,28 @@ class DamageModal(discord.ui.Modal, title="Калькулятор урона"):
         else:
             embed = answer(w_text, t_text)
         await interaction.response.send_message(embed=embed, ephemeral=True, delete_after=600)
+
+
+class ModeView(discord.ui.View):
+    """«💥 Калькулятор урона» в панели Легиона: выбрать PvE или PvP."""
+
+    def __init__(self) -> None:
+        super().__init__(timeout=300)
+
+    @discord.ui.button(label="PvE — постройки", emoji="🏰", style=discord.ButtonStyle.primary)
+    async def pve(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_modal(DamageModal("pve"))
+
+    @discord.ui.button(label="PvP — техника и пехота", emoji="⚔️", style=discord.ButtonStyle.danger)
+    async def pvp(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_modal(DamageModal("pvp"))
+
+
+def mode_embed() -> discord.Embed:
+    return discord.Embed(title="💥 Калькулятор урона", color=discord.Color.dark_red(), description=(
+        "🏰 **PvE** — траншеи, бункеры, стены, ратуши, гарнизоны, заводы.\n"
+        "⚔️ **PvP** — танки, бронетехника, корабли и пехота Варденов.\n"
+        "В окне — выбор из списка или своё название. Для бункерной сети: «бункер т3 12 секций 2 пулемёта»."))
 
 
 def _choices(current: str, kind: str) -> list[app_commands.Choice]:

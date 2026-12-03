@@ -100,7 +100,6 @@ def prefecture_panel() -> type[MenuPanel]:
         button = ("Добавить заказ", "➕", "new", "pref:new2")
         extra_buttons = [
             ("Калькулятор", "🧮", "calculator", "pref:calc"),
-            ("Урон", "💥", "artillery", "pref:arty"),
             ("Не нажимать!!!", "⚠️", "reset_orders", "pref:reset"),
         ]
         options = []  # «Сбор на добычу» переехал в меню Консулата
