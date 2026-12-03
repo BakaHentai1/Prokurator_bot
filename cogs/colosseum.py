@@ -25,7 +25,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from cogs.util import connect_db, drop_system_messages, get_thread, SqlMixin
+from cogs.util import connect_db, get_thread, SqlMixin
 from cogs.consulate import can_create, has_any, is_admin, legion_roles
 from cogs.colosseum_quiz import QUESTIONS
 
@@ -170,7 +170,6 @@ async def hall_of_fame(client: discord.Client) -> Optional[discord.abc.Messageab
     except discord.HTTPException as e:
         log.warning("Зал славы не создан: %s", e)
         return channel
-    await drop_system_messages(channel, client.user.id)
     db.set_meta("hall_thread", str(thread.id))
     return thread
 
@@ -225,7 +224,7 @@ def resolve(a_name: str, b_name: str, a_move: str, b_move: str) -> tuple[int, in
         return d, ""
 
     if random.random() < 0.06:
-        return 0, 0, f"Оба поскользнулись на песке арены. Толпа смеётся. 😄"
+        return 0, 0, "Оба поскользнулись на песке арены. Толпа смеётся. 😄"
 
     pair = (a_move, b_move)
     if a_move == b_move:
@@ -738,7 +737,6 @@ class TournamentSetupView(discord.ui.View):
         try:  # у каждого турнира — своя ветка, в канале ничего не висит
             where = await channel.create_thread(name=f"🦁 {self.name}"[:90], auto_archive_duration=1440,
                                                 type=discord.ChannelType.public_thread, reason="Турнир")
-            await drop_system_messages(channel, interaction.client.user.id)
         except discord.HTTPException:
             where = channel
         tid = db.x("INSERT INTO tournaments (name, channel_id, starts_at, author_id) VALUES (?, ?, ?, ?)",

@@ -6,7 +6,6 @@ import discord
 
 log = logging.getLogger("util")
 
-SYSTEM_NOTICES = (discord.MessageType.thread_created, discord.MessageType.pins_add)
 
 
 async def get_thread(client: discord.Client, tid: Optional[int], unarchive: bool = False):
@@ -25,16 +24,6 @@ async def get_thread(client: discord.Client, tid: Optional[int], unarchive: bool
         except discord.HTTPException:
             pass
     return channel
-
-
-async def drop_system_messages(channel, bot_id: int, limit: int = 5, kinds=SYSTEM_NOTICES) -> None:
-    """Убрать служебные «бот начал ветку» / «бот закрепил сообщение» от бота."""
-    try:
-        async for m in channel.history(limit=limit):
-            if m.author.id == bot_id and m.type in kinds:
-                await m.delete()
-    except (discord.HTTPException, AttributeError):
-        pass
 
 
 async def ping_briefly(where, text: str, seconds: int = 60, roles: bool = True, users: bool = False):

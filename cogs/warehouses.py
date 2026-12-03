@@ -26,7 +26,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from cogs.util import connect_db, drop_system_messages, get_thread as _get_thread, ping_briefly, is_admin
+from cogs.util import connect_db, get_thread as _get_thread, ping_briefly, is_admin
 from cogs.janitor import edit_cached
 
 log = logging.getLogger("warehouses")
@@ -591,18 +591,6 @@ def thread_name(wh: dict) -> str:
     return f"{icon} {place} — {wh['name']}"[:100]
 
 
-def thread_roles(wh: dict) -> set[int]:
-    """Кого добавлять в ветку склада."""
-    command = {config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID}
-    if wh["category"] == "personal":
-        return command - {0, None}
-    officers = command | {config.SENATE_ROLE_ID, config.LEGATE_ROLE_ID, config.CENTURION_ROLE_ID,
-                          *config.REVIEWER_ROLE_IDS}
-    if wh["category"] != "officer":
-        officers.add(config.FABRUM_ROLE_ID)
-    return officers - {0, None}
-
-
 async def _add_people(thread, wh: dict, mark: str) -> None:
     people = {wh["owner_id"]}  # личный склад: в ветку — только владелец
     for uid in people:
@@ -611,7 +599,6 @@ async def _add_people(thread, wh: dict, mark: str) -> None:
         except discord.HTTPException:
             pass
         await asyncio.sleep(0.3)
-    drop_added_later(thread)
     _meta_set(f"wh_joined:{wh['id']}", mark)
 
 
@@ -679,7 +666,6 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
                 await thread.edit(archived=False, locked=False)
             if thread.name != thread_name(wh):
                 await thread.edit(name=thread_name(wh))
-                drop_added_later(thread, delay=5)
             await add_command(thread, wh)
             card = _meta_get(f"wh_card:{wid}")
             if card:
@@ -702,8 +688,6 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
             thread = await target.create_thread(name=thread_name(wh), auto_archive_duration=10080,
                                                 type=discord.ChannelType.public_thread, reason=f"Склад №{wid}")
         _meta_set(f"wh_thread:{wid}", str(thread.id))
-        if not private:
-            await drop_system_messages(target, client.user.id)
         await add_command(thread, wh)
         intro = f"<@{wh['owner_id']}>"
         roles_ping = False
@@ -715,7 +699,6 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
             intro = f"🚜 Техника · владелец <@{wh['owner_id']}>"
             try:
                 await thread.add_user(discord.Object(id=wh["owner_id"]))
-                drop_added_later(thread)
             except discord.HTTPException:
                 pass
         msg = await thread.send(content=intro, embed=embed, view=view,
@@ -1239,7 +1222,6 @@ async def hand_over_thread(client: discord.Client, wh: dict, old_owner_id: int, 
         await thread.add_user(new_owner)
         await thread.send(f"👤 Склад передан: новый владелец — {new_owner.mention}.",
                           allowed_mentions=discord.AllowedMentions(users=True))
-        drop_added_later(thread)
     except discord.HTTPException as e:
         log.warning("Не удалось добавить нового владельца в ветку склада %s: %s", wh["id"], e)
     if wh["category"] == "personal" and thread.type == discord.ChannelType.private_thread:
@@ -1715,26 +1697,6 @@ def wh_option(w: dict) -> discord.SelectOption:
                                 emoji=STATUS_DOTS.get(w["status"]) or None)
 
 
-_cleanup_pending: set[int] = set()
-
-
-def drop_added_later(thread, delay: int = 5) -> None:
-    """Через 5 секунд убрать из ветки служебные «… добавил … в ветку»."""
-    if thread.id in _cleanup_pending:
-        return
-    _cleanup_pending.add(thread.id)
-
-    async def run() -> None:
-        await asyncio.sleep(delay)
-        _cleanup_pending.discard(thread.id)
-        try:
-            async for m in thread.history(limit=50):
-                if m.type in (discord.MessageType.recipient_add, discord.MessageType.channel_name_change):
-                    await m.delete()
-                    await asyncio.sleep(0.5)
-        except discord.HTTPException:
-            pass
-    asyncio.get_running_loop().create_task(run())
 
 
 async def join_threads(interaction: discord.Interaction, wids: list[int]) -> None:
@@ -1756,7 +1718,6 @@ async def join_threads(interaction: discord.Interaction, wids: list[int]) -> Non
             if thread.archived:
                 await thread.edit(archived=False)
             await thread.add_user(interaction.user)
-            drop_added_later(thread)
             done.append(f"<#{thread.id}>")
         except (discord.HTTPException, AttributeError):
             failed.append(f"№{wid}")

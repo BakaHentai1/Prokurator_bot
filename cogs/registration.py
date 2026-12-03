@@ -20,7 +20,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
-from cogs.util import drop_system_messages, get_thread, ping_briefly
+from cogs.util import get_thread, ping_briefly
 from cogs.janitor import edit_cached
 
 log = logging.getLogger("registration")
@@ -127,8 +127,6 @@ async def registratum(client: discord.Client, create: bool = True):
         await panel.pin(reason="Меню Регистратума")
     except discord.HTTPException:
         pass
-    for where in (forum, thread):  # служебные «начал ветку» / «закрепил»
-        await drop_system_messages(where, client.user.id)
     data = _threads()
     data["registratum"] = thread.id
     _save_threads(data)
@@ -154,7 +152,6 @@ async def principia(client: discord.Client):
     except discord.HTTPException as e:
         log.error("Ветка Принципии не создана: %s", e)
         return client.get_channel(config.FORMS_CHANNEL_ID)
-    await drop_system_messages(senate, client.user.id)
     data = _threads()
     data["principia"] = thread.id
     _save_threads(data)
@@ -292,7 +289,6 @@ async def ensure_forum_link(client: discord.Client, thread: discord.Thread) -> N
     try:
         msg = await forum.send(embed=embed, view=view)
         await msg.pin(reason="Ссылка на Регистратум")
-        await drop_system_messages(forum, client.user.id)
     except discord.HTTPException as e:
         log.warning("Ссылка на Регистратум: %s", e)
         return
