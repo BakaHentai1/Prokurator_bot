@@ -358,19 +358,25 @@ async def open_thread_writing(client: discord.Client) -> None:
             await asyncio.sleep(0.5)
 
 
+WIDTH = {"personal": 0, "officer": 1, "general": 2}  # кто видит ветку: владелец ⊂ офицеры ⊂ Фабрумы и выше
+
+
 async def change_category(client: discord.Client, wid: int, old: str) -> Optional[str]:
-    """Сменилась категория. Офицерский → общий: ветка та же, Фабрумов зовут пингом.
-    Любая другая смена — ветка пересоздаётся с нужным составом (никого не кикаем по одному)."""
+    """Сменилась категория. Правило: ветку пересоздаём, только если кого-то надо из неё убрать
+    (доступ сужается). Если доступ расширяется — ветка та же, нужные роли зовём пингом."""
     wh = db.get(wid)
-    if wh is not None and old == "officer" and wh["category"] == "general":
+    if wh is not None and old in WIDTH and wh["category"] in WIDTH and WIDTH[wh["category"]] > WIDTH[old]:
         before = thread_id(wid)
         error = await publish_card(client, wid)
         thread = await _get_thread(client, thread_id(wid))
         if thread is not None and thread.id == before:  # ветку не пришлось пересоздавать — позвать
-            from cogs.prefecture import fabrum_plus_mentions
-            mentions = fabrum_plus_mentions(thread.guild)
+            if wh["category"] == "officer":
+                mentions, what = officer_mentions(thread.guild), "офицерским"
+            else:
+                from cogs.prefecture import fabrum_plus_mentions
+                mentions, what = fabrum_plus_mentions(thread.guild), "общим"
             if mentions:
-                await ping_briefly(thread, f"📦 Склад стал общим — {mentions}")
+                await ping_briefly(thread, f"📦 Склад стал {what} — {mentions}")
         return error
     await delete_thread(client, wid)
     return await publish_card(client, wid)

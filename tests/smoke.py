@@ -373,6 +373,28 @@ async def t_wh_officer_to_general():
     assert any("стал общим" in str(e) and "61" in str(e) for e in F.log), F.log
 
 
+@check("Склад: расширение доступа — та же ветка и пинг, сужение — новая ветка")
+async def t_wh_widen_narrow():
+    sec = Text("секретариум")
+    F.chans[sec.id] = sec
+    config.SECRETARIUM_CHANNEL_ID = sec.id
+    config.OFFICER_WAREHOUSE_CHANNEL_ID = 0
+    config.LEGATE_ROLE_ID = 52
+    W.db.grant("officer", 52)
+    W.schedule_list = lambda *a, **k: None
+    cl = F.client()
+    wid = new_wh("personal")
+    await W.publish_card(cl, wid)
+    tid = W.thread_id(wid)
+    W.db.update(wid, category="officer")
+    await W.change_category(cl, wid, "personal")
+    assert W.thread_id(wid) == tid
+    assert any("стал офицерским" in str(e) and "52" in str(e) for e in F.log), F.log
+    W.db.update(wid, category="personal")
+    await W.change_category(cl, wid, "officer")
+    assert W.thread_id(wid) != tid
+
+
 @check("Склад: список по группам, срок перед владельцем")
 async def t_wh_list():
     new_wh("officer", "А")
