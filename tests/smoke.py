@@ -206,6 +206,7 @@ async def t_wh_personal_to_officer():
     F.chans[sec.id] = sec
     config.SECRETARIUM_CHANNEL_ID = sec.id
     config.LEGATE_ROLE_ID = 52
+    W.db.grant("officer", 52)  # пингуются ровно роли с правом «Офицерские склады»
     W.schedule_list = lambda *a, **k: None
     cl = F.client()
     wid = new_wh("personal")
