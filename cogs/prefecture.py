@@ -50,6 +50,12 @@ PRIORITIES = {
     "low": "🟢 Обычный",  # старые заказы
 }
 FORM_PRIORITIES = ("normal", "high", "urgent")
+
+
+def prio_text(priority: str) -> str:
+    """«🟢 Приоритет обычный», «🟡 Приоритет высокий», «🔴 Приоритет наивысший»."""
+    icon, label = PRIORITIES.get(priority, PRIORITIES["normal"]).split(" ", 1)
+    return f"{icon} Приоритет {label.lower()}"
 OPEN = ("new", "work", "waiting", "partial", "done", "taken", "production", "shipped")
 
 
@@ -748,7 +754,7 @@ async def publish_order(interaction: discord.Interaction, draft: dict) -> None:
     if channel is not None:  # уведомление в чат Префектуры
         goal = f"[{order_goal(o)}](https://discord.com/channels/{config.GUILD_ID}/{tid})" if tid else order_goal(o)
         try:
-            await channel.send(f"📦 Новый заказ: **{goal}** · {PRIORITIES.get(o['priority'], '')} · "
+            await channel.send(f"📦 Новый заказ: **{goal}** · {prio_text(o['priority'])} · "
                                f"заказчик {interaction.user.mention}", allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             pass

@@ -114,23 +114,12 @@ class Compact(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        """Закреплённая панель Консулата получает актуальное меню (без повторной публикации)."""
+        """Панель Консулата — в своей закрытой ветке (создаётся/обновляется при запуске)."""
         if self.done:
             return
         self.done = True
-        import config
-        from cogs.janitor import edit_cached
-        channel = self.bot.get_channel(config.CONSULATE_CHANNEL_ID or 0)
-        if channel is None:
-            return
-        try:
-            for msg in await channel.pins():
-                ids = {getattr(c, "custom_id", None) for row in msg.components for c in getattr(row, "children", [])}
-                if msg.author.id == self.bot.user.id and "cons:menu" in ids:
-                    await edit_cached(msg, view=consulate_panel()())
-        except discord.HTTPException as e:
-            import logging
-            logging.getLogger("compact").warning("Панель Консулата не обновлена: %s", e)
+        from cogs.consulate import ensure_panel_thread
+        await ensure_panel_thread(self.bot)
 
 
 async def setup(bot: commands.Bot) -> None:

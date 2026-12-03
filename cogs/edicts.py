@@ -22,7 +22,7 @@ from discord.ext import commands, tasks
 
 import config
 from cogs.util import connect_db
-from cogs.consulate import archive, can_create, has_any, is_admin, officer_roles
+from cogs.consulate import archive, can_announce, has_any, is_admin, officer_roles, out_channel
 
 log = logging.getLogger("edicts")
 
@@ -264,7 +264,7 @@ class EdictForm(discord.ui.Modal, title="Новый эдикт"):
 
         publish_at = int(time.time())
         draft = {
-            "channel_id": interaction.channel.id,
+            "channel_id": out_channel(interaction.channel).id,
             "title": self.e_title.value.strip(),
             "body": self.body.value.strip(),
             "image": image,
@@ -355,7 +355,7 @@ class EdictSetupView(discord.ui.View):
             await interaction.response.send_message(err, ephemeral=True)
             return
         self.draft["publish_at"] = when_ts(self) or int(time.time())
-        if not can_create(interaction.user):
+        if not can_announce(interaction.user):
             await interaction.response.send_message("⛔ Недостаточно прав.", ephemeral=True)
             return
         self.done = True
@@ -406,8 +406,9 @@ class Edicts(commands.Cog):
     @app_commands.command(name="эдикт", description="Издать эдикт в этом канале")
     @app_commands.guild_only()
     async def new_edict(self, interaction: discord.Interaction) -> None:
-        if not can_create(interaction.user):
-            await interaction.response.send_message("⛔ Эдикты издают Принцепс, Консулы и Сенат.", ephemeral=True)
+        if not can_announce(interaction.user):
+            await interaction.response.send_message("⛔ Эдикты издают Принцепс, Консулы, Сенат и Легаты.",
+                                                    ephemeral=True)
             return
         await interaction.response.send_modal(EdictForm())
 

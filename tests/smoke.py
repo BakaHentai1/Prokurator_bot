@@ -601,6 +601,30 @@ async def t_gather_menu():
     assert callable(getattr(ConsulatePanel(), "gathering"))
 
 
+@check("Консулат: панель в закрытой ветке, объявления уходят в канал")
+async def t_consulate_thread():
+    import cogs.consulate as CO
+    chan = Text("консулат")
+    F.chans[chan.id] = chan
+    config.CONSULATE_CHANNEL_ID = chan.id
+    config.LEGATE_ROLE_ID, config.CONSUL_ROLE_ID = 52, 53
+    cl = F.client()
+    thread = await CO.ensure_panel_thread(cl)
+    assert thread is not None
+    kinds = [e[3] for e in F.log if e[0] == "create_thread"]
+    assert kinds[-1] == str(discord.ChannelType.private_thread), kinds
+    assert any("панель Консулата" in str(e) and "52" in str(e) for e in F.log), F.log
+    assert CO.out_channel(thread) is chan
+    orig = CO.has_any
+    CO.has_any = lambda m, roles: 52 in roles
+    try:
+        assert CO.can_announce(object())
+    finally:
+        CO.has_any = orig
+    from cogs.prefecture import prio_text
+    assert prio_text("normal") == "🟢 Приоритет обычный" and prio_text("urgent") == "🔴 Приоритет наивысший"
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess

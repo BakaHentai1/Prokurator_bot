@@ -138,6 +138,98 @@ def can_create(member: discord.abc.User) -> bool:
     return is_admin(member) or has_any(member, roles)
 
 
+def can_announce(member: discord.abc.User) -> bool:
+    """Объявления (эдикты): высшее командование — Принцепс, Консулы, Сенат и Легаты."""
+    return can_create(member) or has_any(member, {config.LEGATE_ROLE_ID} - {0, None})
+
+
+# ---------- ветка «Панель Консулата» (закрытая, только высшее командование) ----------
+PANEL_FILE = config.DATA_DIR / "consulate_panel.json"   # {"thread": id, "msg": id, "pinged": 1}
+PANEL_THREAD_NAME = "🏛️ Панель Консулата"
+
+
+def _panel_state() -> dict:
+    try:
+        return json.loads(PANEL_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _panel_save(state: dict) -> None:
+    PANEL_FILE.parent.mkdir(exist_ok=True)
+    PANEL_FILE.write_text(json.dumps(state), encoding="utf-8")
+
+
+def high_command_mentions() -> str:
+    ids = [config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID, config.SENATE_ROLE_ID, config.LEGATE_ROLE_ID]
+    return " ".join(f"<@&{i}>" for i in dict.fromkeys(ids) if i)
+
+
+def out_channel(channel):
+    """Куда публиковать голосования, эдикты, операции: из ветки панели — в сам канал Консулата."""
+    if isinstance(channel, discord.Thread) and channel.id == _panel_state().get("thread"):
+        return channel.parent or channel
+    return channel
+
+
+def _is_old_panel(m: discord.Message, bot_id: int) -> bool:
+    ids = {getattr(c, "custom_id", None) for row in m.components for c in getattr(row, "children", [])}
+    return m.author.id == bot_id and bool(ids & {"cons:menu", "cons:poll", "cons:op"})
+
+
+async def ensure_panel_thread(client: discord.Client, repost: bool = False) -> Optional[discord.Thread]:
+    """Панель Консулата живёт в закрытой ветке канала Консулата; видят её Принцепс, Консулы, Сенат и Легаты
+    (их зовёт пинг ролей — он остаётся в ветке). Старая панель в самом канале удаляется."""
+    from cogs.compact import consulate_panel
+    from cogs.janitor import edit_cached
+    from cogs.util import get_thread, ping_briefly
+    channel = client.get_channel(config.CONSULATE_CHANNEL_ID or 0)
+    if channel is None:
+        return None
+    state = _panel_state()
+    thread = await get_thread(client, state.get("thread"), unarchive=True)
+    try:
+        if thread is None:
+            thread = await channel.create_thread(name=PANEL_THREAD_NAME, auto_archive_duration=10080,
+                                                 type=discord.ChannelType.private_thread, invitable=False,
+                                                 reason="Панель Консулата")
+            state = {"thread": thread.id}
+        if state.get("msg") and not repost:
+            try:
+                await edit_cached(thread.get_partial_message(state["msg"]), embed=panel_embed(),
+                                  view=consulate_panel()())
+            except discord.NotFound:
+                state.pop("msg", None)
+        elif state.get("msg"):
+            try:
+                await thread.get_partial_message(state["msg"]).delete()
+            except discord.HTTPException:
+                pass
+            state.pop("msg", None)
+        if not state.get("msg"):
+            msg = await thread.send(embed=panel_embed(), view=consulate_panel()())
+            state["msg"] = msg.id
+            try:
+                await msg.pin(reason="Панель Консулата")
+            except discord.HTTPException:
+                pass
+        _panel_save(state)
+        if not state.get("pinged") and high_command_mentions():
+            if await ping_briefly(thread, f"🏛️ {high_command_mentions()} — здесь панель Консулата."):
+                state["pinged"] = 1
+                _panel_save(state)
+    except discord.HTTPException as e:
+        log.warning("Ветка панели Консулата: %s", e)
+        return thread
+    try:  # старая панель прямо в канале больше не нужна
+        for m in await channel.pins():
+            if _is_old_panel(m, client.user.id):
+                await m.delete()
+    except discord.HTTPException:
+        pass
+    return thread
+
+
 def can_vote(member: discord.abc.User, poll: dict) -> bool:
     if is_admin(member):
         return True
@@ -455,7 +547,7 @@ class PollSetupView(discord.ui.View):
                 content = " ".join(f"<@&{r}>" for r in role_ids)
                 mentions = discord.AllowedMentions(roles=True)
         try:
-            message = await interaction.channel.send(content=content, embed=poll_embed(p), view=poll_view(p),
+            message = await out_channel(interaction.channel).send(content=content, embed=poll_embed(p), view=poll_view(p),
                                                      allowed_mentions=mentions)
         except discord.HTTPException as e:
             db.set(pid, status="closed")
@@ -504,8 +596,9 @@ class ConsulatePanel(discord.ui.View):
     @discord.ui.button(label="Новый эдикт", emoji="📜", style=discord.ButtonStyle.secondary, custom_id="cons:edict")
     async def new_edict(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         from cogs.edicts import EdictForm  # модуль эдиктов загружается после этого
-        if not can_create(interaction.user):
-            await interaction.response.send_message("⛔ Эдикты издают Принцепс, Консулы и Сенат.", ephemeral=True)
+        if not can_announce(interaction.user):
+            await interaction.response.send_message("⛔ Эдикты издают Принцепс, Консулы, Сенат и Легаты.",
+                                                    ephemeral=True)
             return
         await interaction.response.send_modal(EdictForm())
 
@@ -562,9 +655,20 @@ class Consulate(commands.Cog):
 
     async def cog_load(self) -> None:
         self.closer.start()
+        self.panel_keeper.start()
 
     async def cog_unload(self) -> None:
         self.closer.cancel()
+        self.panel_keeper.cancel()
+
+    @tasks.loop(hours=6)
+    async def panel_keeper(self) -> None:
+        """Ветка панели не уходит в архив (из архива она пропадает из списка слева)."""
+        await ensure_panel_thread(self.bot)
+
+    @panel_keeper.before_loop
+    async def before_panel_keeper(self) -> None:
+        await self.bot.wait_until_ready()
 
     @tasks.loop(minutes=1)
     async def closer(self) -> None:
@@ -578,7 +682,7 @@ class Consulate(commands.Cog):
     async def before_closer(self) -> None:
         await self.bot.wait_until_ready()
 
-    @app_commands.command(name="консулат", description="Опубликовать и закрепить панель Консулата в этом канале")
+    @app_commands.command(name="консулат", description="Пересоздать панель Консулата в её закрытой ветке")
     @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def post_panel(self, interaction: discord.Interaction) -> None:
@@ -586,18 +690,9 @@ class Consulate(commands.Cog):
             await interaction.response.send_message("⛔ Недостаточно прав.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            from cogs.compact import consulate_panel
-            message = await interaction.channel.send(embed=panel_embed(), view=consulate_panel()())
-        except discord.HTTPException as e:
-            await interaction.followup.send(f"Не удалось опубликовать панель: {e.text or e}", ephemeral=True)
-            return
-        try:
-            await message.pin(reason="Панель Консулата")
-            note = "и закреплена"
-        except discord.HTTPException:
-            note = "но закрепить не вышло: дайте боту право «Закреплять сообщения» или закрепите вручную"
-        await interaction.followup.send(f"✅ Панель опубликована {note}.", ephemeral=True)
+        thread = await ensure_panel_thread(self.bot, repost=True)
+        await interaction.followup.send(f"✅ Панель Консулата: {thread.mention}" if thread else
+                                        "⚠️ Не нашёл канал Консулата (CONSULATE_CHANNEL_ID).", ephemeral=True)
 
     @app_commands.command(name="голосование", description="Создать голосование в этом канале")
     @app_commands.guild_only()

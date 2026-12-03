@@ -25,7 +25,7 @@ from discord.ext import commands, tasks
 
 import config
 from cogs.util import connect_db
-from cogs.consulate import AUDIENCES, archive, can_create, has_any, is_admin, legion_roles, officer_roles, parse_duration
+from cogs.consulate import AUDIENCES, archive, can_create, out_channel, has_any, is_admin, legion_roles, officer_roles, parse_duration
 
 log = logging.getLogger("elections")
 
@@ -627,7 +627,7 @@ class ElectionForm(discord.ui.Modal, title="Новые выборы"):
             )
             return
         draft = {
-            "channel_id": interaction.channel.id,
+            "channel_id": out_channel(interaction.channel).id,
             "position": self.position.value.strip(),
             "description": self.description.value.strip(),
             "seats": seats,
@@ -708,7 +708,7 @@ class ElectionSetupView(discord.ui.View):
         ping_roles = sorted(officer_roles()) if d["audience"] == "officers" else [config.MEMBER_ROLE_ID]
         ping = " ".join(f"<@&{r}>" for r in ping_roles if r) or None
         try:
-            message = await interaction.channel.send(content=ping, embed=election_embed(e), view=election_view(e),
+            message = await out_channel(interaction.channel).send(content=ping, embed=election_embed(e), view=election_view(e),
                                                      allowed_mentions=discord.AllowedMentions(roles=True))
         except discord.HTTPException as err:
             db.set(eid, phase="cancelled")

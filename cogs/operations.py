@@ -25,7 +25,7 @@ from discord.ext import commands, tasks
 
 import config
 from cogs.util import connect_db
-from cogs.consulate import archive, can_create, has_any, is_admin
+from cogs.consulate import archive, can_create, has_any, is_admin, out_channel
 
 log = logging.getLogger("operations")
 
@@ -494,7 +494,7 @@ async def publish_op(interaction: discord.Interaction, d: dict) -> str:
     message = None
     for attempt in range(2):
         try:
-            message = await interaction.channel.send(content=ping, embed=op_embed(o), view=op_view(o),
+            message = await out_channel(interaction.channel).send(content=ping, embed=op_embed(o), view=op_view(o),
                                                      allowed_mentions=discord.AllowedMentions(roles=True))
             break
         except discord.HTTPException as e:
