@@ -225,8 +225,10 @@ def order_embed(o: dict) -> discord.Embed:
     if overdue(o):
         color = discord.Color.red()
     takers = db.takers(o["id"])
-    lines = [
-        f"📦 **Что:** {o['items'][:1000]}",
+    lines = [f"📦 **Что:** {o['items'][:1000]}"]
+    if o["comment"]:  # цель заказа (поле «комментарий» в базе)
+        lines.append(f"🎯 **Цель:** {o['comment'][:300]}")
+    lines += [
         f"📍 **Куда:** {destination_text(o)}",
         f"⚡ **Приоритет:** {PRIORITIES[o['priority']]}",
         f"🧾 **Заказчик:** <@{o['author_id']}>",
@@ -236,8 +238,6 @@ def order_embed(o: dict) -> discord.Embed:
     if o["deadline"]:
         lines.append(f"🔴 **Просрочен:** <t:{o['deadline']}:R>" if overdue(o)
                      else f"⏳ **Срок:** <t:{o['deadline']}:R>")
-    if o["comment"]:
-        lines.append(f"💬 {o['comment'][:300]}")
     prio = PRIORITIES[o["priority"]].split()[0]
     return discord.Embed(title=f"{prio} Заказ №{o['id']}", description="\n".join(lines)[:4000], color=color)
 
@@ -599,13 +599,16 @@ def find_warehouse(text: str) -> Optional[int]:
 
 
 class OrderForm(discord.ui.Modal, title="Новый производственный заказ"):
-    """Что нужно · склад из списка (или место текстом) · комментарий."""
+    """Что нужно · цель · склад из списка (или место текстом) · приоритет."""
 
     def __init__(self, member: Optional[discord.abc.User] = None) -> None:
         super().__init__()
         self.items = discord.ui.TextInput(label="Что нужно", style=discord.TextStyle.paragraph, max_length=1000,
                                           placeholder="Например:\n100 ящиков 7.62\n20 ящиков бинтов")
         self.add_item(self.items)
+        self.goal = discord.ui.TextInput(label="Цель (необязательно)", max_length=300, required=False,
+                                         placeholder="Танковая опка, рары на тяжёлую технику, самолёты, корабль…")
+        self.add_item(self.goal)
         self.warehouse = None
         options = []
         try:
@@ -654,7 +657,7 @@ class OrderForm(discord.ui.Modal, title="Новый производственн
             "items": self.items.value.strip(),
             "destination": destination,
             "warehouse_id": wid or find_warehouse(destination),
-            "comment": "",
+            "comment": self.goal.value.strip(),
             "priority": (self.priority.values or ["normal"])[0],
             "deadline": deadline,
             "author_id": interaction.user.id,
