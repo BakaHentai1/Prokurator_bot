@@ -390,18 +390,29 @@ class EditOrderModal(discord.ui.Modal, title="Изменить заказ"):
                     pass
 
 
+def can_close(member: discord.abc.User, o: dict) -> bool:
+    """Закрыть заказ: заказчик, а кроме него — Консулы и выше."""
+    high = {config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID, config.CONSUL_ROLE_ID} - {0, None}
+    return member.id == o["author_id"] or is_admin(member) or has_any(member, high)
+
+
 class CloseOrderModal(discord.ui.Modal, title="Закрыть заказ"):
     confirm = discord.ui.TextInput(label="Напишите ЗАКРЫТЬ", max_length=10, placeholder="ЗАКРЫТЬ")
 
     def __init__(self, oid: int) -> None:
         super().__init__()
         self.oid = oid
+        done = bool(db.contributors(oid)) or (db.get(oid) or {}).get("status") == "done"
+        self.result = discord.ui.Select(options=[
+            discord.SelectOption(label="Выполнен", value="done", emoji="✅", default=done),
+            discord.SelectOption(label="Не выполнен — отменить", value="cancel", emoji="🔒", default=not done)])
+        self.add_item(discord.ui.Label(text="Итог заказа", component=self.result))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if self.confirm.value.strip().upper() != "ЗАКРЫТЬ":
             await interaction.response.send_message("Не закрыто: нужно написать «ЗАКРЫТЬ».", ephemeral=True)
             return
-        await finish_order(interaction, self.oid)
+        await finish_order(interaction, self.oid, done=(self.result.values or ["done"])[0] == "done")
 
 
 async def on_order_button(interaction: discord.Interaction, oid: int, act: str) -> None:
@@ -413,8 +424,8 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
     act = {"take": "start", "cancel": "close"}.get(act, act)  # кнопки старых карточек
 
     if act == "close":
-        if user.id != o["author_id"] and not is_admin(user):
-            await no_rights(interaction, "⛔ Закрыть заказ может только заказчик.")
+        if not can_close(user, o):
+            await no_rights(interaction, "⛔ Закрыть заказ может заказчик, Консулы и выше.")
             return
         await interaction.response.send_modal(CloseOrderModal(oid))
         return
@@ -468,26 +479,29 @@ async def order_report(interaction: discord.Interaction, oid: int, choice: str, 
         db.set(oid, status="partial")
         db.log(oid, user.id, "partial")
         text = "🧩 Отмечено: частично выполнен."
-    else:  # выполнен — заказ закрывается сразу, ветка удаляется
+    else:  # выполнен — заказчик проверяет и закрывает сам
+        db.drop(oid, user.id)
+        db.set(oid, status="done")
         db.log(oid, user.id, "done")
-        await interaction.response.send_message("✅ Заказ выполнен и закрыт.", ephemeral=True)
+        text = "✅ Отмечено: выполнен. Заказчик проверит и закроет заказ."
         if user.id != o["author_id"]:
             await dm(interaction.client, o["author_id"],
-                     f"✅ Ваш заказ №{oid} «{order_goal(o)}» выполнен ({user.display_name}) и закрыт.")
-        await close_order(interaction.client, oid, user.id, comment)
-        return
+                     f"✅ Ваш заказ №{oid} «{order_goal(o)}» выполнен ({user.display_name}). "
+                     f"Проверьте и закройте его. {order_link(o)}")
     await interaction.response.send_message(text, ephemeral=True)
     o = db.get(oid)
     await refresh_order_card(interaction.client, o)
     thread = await get_thread(interaction.client, order_thread_id(oid), unarchive=True)
     if thread is not None:
         note = {"refuse": f"↩️ {user.mention} отказался от выполнения.",
-                "partial": f"🧩 {user.mention}: заказ выполнен частично."}[choice]
+                "partial": f"🧩 {user.mention}: заказ выполнен частично.",
+                "done": f"✅ {user.mention}: заказ выполнен. <@{o['author_id']}>, проверьте и закройте заказ."}[choice]
         if comment:
             note += "\n" + "\n".join(f"> {line}" for line in comment.splitlines())
         try:
-            msg = await thread.send(note[:2000], allowed_mentions=discord.AllowedMentions.none())
-            if comment and choice == "partial":
+            msg = await thread.send(note[:2000], allowed_mentions=discord.AllowedMentions(
+                users=[discord.Object(o["author_id"])] if choice == "done" else False))
+            if comment and choice != "refuse":
                 await msg.pin(reason=f"Отчёт по заказу №{oid}")  # «закрепил» уборщик сотрёт через 5 с
         except discord.HTTPException:
             pass
@@ -507,20 +521,21 @@ async def person(client: discord.Client, guild: Optional[discord.Guild], uid: in
     return f"{user.display_name} *(покинул сервер)*"
 
 
-async def finish_order(interaction: discord.Interaction, oid: int) -> None:
-    """Заказчик закрыл заказ вручную."""
+async def finish_order(interaction: discord.Interaction, oid: int, done: Optional[bool] = None) -> None:
+    """Заказчик (или Консул и выше) закрыл заказ."""
     o = db.get(oid)
     if o is None or o["status"] not in OPEN:
         await interaction.response.send_message("Заказ уже закрыт.", ephemeral=True)
         return
     await interaction.response.send_message("🔒 Заказ закрыт.", ephemeral=True)
-    await close_order(interaction.client, oid, interaction.user.id)
+    await close_order(interaction.client, oid, interaction.user.id, done=done)
 
 
-async def close_order(client: discord.Client, oid: int, by_id: int, comment: str = "") -> None:
+async def close_order(client: discord.Client, oid: int, by_id: int, comment: str = "",
+                      done: Optional[bool] = None) -> None:
     """Закрыть заказ: итог в Префектуру, копия в Инвентариум, ветка удаляется сразу."""
     done_by = db.contributors(oid)
-    final = "delivered" if done_by else "cancelled"
+    final = "delivered" if (done if done is not None else bool(done_by)) else "cancelled"
     db.set(oid, status=final)
     db.log(oid, by_id, "closed")
     o = db.get(oid)
@@ -528,8 +543,8 @@ async def close_order(client: discord.Client, oid: int, by_id: int, comment: str
     await archive_card(client, order_embed(o), "Заказ закрыт")
     channel = client.get_channel(prefecture_channel_id() or 0)
     if channel is not None:
-        if done_by:
-            names = [await person(client, channel.guild, u) for u in done_by]
+        if final == "delivered":
+            names = [await person(client, channel.guild, u) for u in done_by] or ["—"]
             text = (f"✅ Заказ №{oid} «{order_goal(o)}» выполнен · заказчик <@{o['author_id']}>\n"
                     f"🏅 Исполнители: " + ", ".join(names))
             if comment:

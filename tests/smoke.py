@@ -189,12 +189,15 @@ async def t_orders():
     msg = [e for e in F.log if e[0] == "send" and e[1] == "префектура"][-1][2]
     assert "выполнен" in msg, msg
     assert P.db.delivered_count(2) == 1
-    # «Выполнен» — заказ закрывается сразу, комментарий уходит в итог
+    # «Выполнен» — только отметка; закрывает заказчик (или Консул и выше)
     oid2 = new_order(author=1)
     await P.order_report(inter(b, cl), oid2, "done", "всё отвёз")
+    assert P.db.get(oid2)["status"] == "done"
+    assert not P.can_close(b, P.db.get(oid2))
+    m = P.CloseOrderModal(oid2)
+    m.confirm._value = "закрыть"
+    await m.on_submit(inter(types.SimpleNamespace(id=1, roles=[]), cl))
     assert P.db.get(oid2)["status"] == "delivered" and P.db.delivered_count(3) == 1
-    msg = [e for e in F.log if e[0] == "send" and e[1] == "префектура"][-1][2]
-    assert "> всё" in msg and "№" + str(oid2) in msg, msg
 
 
 @check("Заказ: изменить (только заказчик), склад удалён, ушедший исполнитель")
