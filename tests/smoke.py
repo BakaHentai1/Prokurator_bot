@@ -234,7 +234,7 @@ async def t_calc():
     from cogs.compact import prefecture_panel
     labels = [getattr(c, "label", None) for c in prefecture_panel()().children]
     assert "Калькулятор" in labels, labels
-    e = CA.report("25 коробок рубашек\n10 коробок 7.62\nпривезти бматы на базу")
+    e = CA.report("25 коробок рубашек\n10 коробок 7.62\nпривезти на базу")
     assert "2 800 бматов" in e.description and "не посчитано строк: 1" in e.description, e.description
     CA._save(CA.PRICES_FILE, {"shirts": {"b": 100}})
     assert "3 300 бматов" in CA.report("25 рубашек, 10 ящиков 7.62").description
@@ -243,7 +243,10 @@ async def t_calc():
     v = CA.report("2 хатчета, фальшион").description
     assert "230 рматов" in v and "135 рматов" in v and "ящиками по 3" in v, v
     a = CA.report("10 ам1, 2 am5").description
-    assert "150 скрапа" in a and "Forge): ~50 мин" in a, a
+    assert "150 скрапа" in a and "Forge): ~50 мин" in a and "20 AM I ·" in a.split("пути")[1], a
+    c = CA.report("5 мешков с бетоном, 3 AM IV, 500 л бензина").description
+    assert "100 компонентов" in c and "Бетон" in c and "350 л нефти" not in c and "Сырьё на всё" in c, c
+    assert CA.parse("20 мешков с песком")[0] == [("sandbag", 20)]
 
 
 @check("Заказ: отказ последнего исполнителя → «Ждёт выполнения»")

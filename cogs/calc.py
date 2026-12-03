@@ -96,37 +96,90 @@ VEHICLES: dict[str, tuple] = {
     "lamploader": ('Rooster Lamploader', {"b": 100}, [r"lamploader"]),
     "tumblebox": ('Rooster Tumblebox', {"b": 100}, [r"tumblebox"]),
 }
-# Сборочные материалы (Assembly Materials): тир → (где делают, {сырьё: на 1 шт.}, МВт, минут на 1 шт.)
-ASSEMBLY = {
-    1: ("Материальный завод (Forge)", {"salvage": 15, "coke": 75}, 2, 1),
-    2: ("Материальный завод (Forge)", {"salvage": 15, "petrol": 50}, 2, 1),
-    3: ("Металлургический (Blast Furnace)", {"cmats": 3, "sulfur": 20}, 5, 2),
-    4: ("Металлургический (Blast Furnace)", {"pcmats": 1, "heavy_oil": 66}, 5, 2),
-    5: ("Металлургический (Engineering Station)", {"scmats": 3, "coke": 245, "am1": 10, "am2": 10}, 8, 2),
+# Материалы и ресурсы: ключ → (название, где делают, {вход: кол-во}, МВт, секунд на партию, выход партии, [как называют])
+# Жидкости — в литрах. Сырьё (скрап, компоненты, сера, уголь, нефть, вода, редкий металл) не раскладывается.
+REF, MF, FORGE = "Переработка (Refinery)", "Материальный (Materials Factory)", "Материальный (Forge)"
+MW_, BF, ES = "Металлургический (Metalworks)", "Металлургический (Blast Furnace)", "Металлургический (Engineering Station)"
+MATS: dict[str, tuple] = {
+    "am5": ("Сборочные V", ES, {"scmats": 3, "coke": 245, "am1": 10, "am2": 10}, 8, 120, 1, []),
+    "scmats": ("Стальные Cmats", ES, {"pcmats": 3, "coke": 200, "sulfur": 65, "heavy_oil": 35}, 9, 90, 1,
+               [r"scmat", r"steel\s*c?mat", r"стальн\w*\s*(?:с|c|стро)\w*", r"стальн"]),
+    "alloys": ("Rare Alloys", BF, {"rare_metal": 20, "pcmats": 5, "coke": 60}, 10, 180, 1,
+               [r"rare\s*allo", r"редк\w*\s*сплав", r"(?<![а-я])сплав"]),
+    "am4": ("Сборочные IV", BF, {"pcmats": 1, "heavy_oil": 66}, 5, 120, 1, []),
+    "pipe": ("Трубы", MW_, {"pcmats": 3}, 5, 120, 1, [r"(?<![а-я])труб", r"(?<![a-z])pipe"]),
+    "am3": ("Сборочные III", BF, {"cmats": 3, "sulfur": 20}, 5, 120, 1, []),
+    "rmatl": ("Rare Materials", BF, {"rare_metal": 1, "cmats": 5}, 10, 180, 1,
+              [r"rare\s*mat", r"редк\w*\s*мат"]),
+    "pcmats": ("Processed Cmats", MW_, {"cmats": 3, "components": 20}, 5, 60, 1,
+               [r"pc\s*mat", r"пк\s*мат", r"пц\s*мат", r"processed", r"обработ\w*\s*(?:с|c|стро)\w*"]),
+    "am1": ("Сборочные I", FORGE, {"salvage": 15, "coke": 75}, 2, 60, 1, []),
+    "am2": ("Сборочные II", FORGE, {"salvage": 15, "petrol": 50}, 2, 60, 1, []),
+    "cmats": ("Cmats (стройматериалы)", MF, {"salvage": 10}, 2, 25, 1,
+              [r"(?<![a-z])c\s*mat", r"(?<![а-я])с\s*мат", r"(?<![а-я])смат", r"строймат", r"construction mat", r"строительн\w*\s*мат"]),
+    "concrete": ("Бетон (Concrete Materials)", "Бетономешалка (Concrete Mixer)", {"components": 20}, 0, 20, 1,
+                 [r"бетон", r"concrete", r"мешк\w*\s*(?:с\s*)?бетон\w*"]),
+    "enriched": ("Обогащённая нефть", "Нефтезавод (Petrochemical Plant)", {"sulfur": 60, "heavy_oil": 30}, 6, 200, 30,
+                 [r"обогащ", r"enriched"]),
+    "heavy_oil": ("Тяжёлая нефть", "Нефтезавод (Cracking Unit)", {"oil": 50}, 1.5, 55, 30,
+                  [r"тяж\w*\s*нефт", r"heavy\s*oil", r"мазут"]),
+    "petrol": ("Бензин", "Нефтезавод (Oil Refinery)", {"oil": 50}, 1, 50, 50, [r"бензин", r"petrol", r"топлив"]),
+    "coke": ("Кокс", "Угольный (Coal Refinery)", {"coal": 200}, 3, 270, 180, [r"кокс", r"(?<![a-z])coke"]),
+    "bmats": ("Бматы", REF, {"salvage": 2}, 0, 0.48, 1,
+              [r"бмат", r"бм(?![а-я])", r"(?<![a-z])bmat", r"basic\s*mat"]),
+    "emats": ("Эматы", REF, {"salvage": 5}, 0, 9.375, 1,
+              [r"эмат", r"(?<![a-z])emat", r"explosive\s*powder", r"порох"]),
+    "hemats": ("Хематы", REF, {"sulfur": 5}, 0, 15, 1,
+               [r"хемат", r"(?<![a-z])hemat", r"heavy\s*explosive", r"тяж\w*\s*(?:взрыв|порох)"]),
+    "rmats": ("Рматы", REF, {"components": 20}, 0, 40, 1,
+              [r"рмат", r"(?<![a-z])rmat", r"refined\s*mat"]),
+    "diesel": ("Дизель", REF, {"salvage": 10}, 0, 12, 100, [r"дизел", r"diesel"]),
+    "gravel": ("Гравий", REF, {"salvage": 6}, 0, 1.2, 1, [r"грави", r"gravel"]),
 }
-RAW_NAMES = {"salvage": "скрапа", "coke": "кокса", "petrol": "л бензина", "cmats": "Cmats", "sulfur": "серы",
-             "pcmats": "Processed Cmats", "heavy_oil": "л тяжёлой нефти", "scmats": "стальных Cmats",
-             "am1": "AM I", "am2": "AM II"}
+ORDER = list(MATS)   # сверху вниз: каждый материал раскладывается раньше своих входов
+LIQUID = {"petrol", "heavy_oil", "enriched", "diesel", "oil", "water"}
+GEN = {  # родительный падеж для «N чего»
+    "salvage": "скрапа", "components": "компонентов", "sulfur": "серы", "coal": "угля", "oil": "нефти",
+    "water": "воды", "rare_metal": "редкого металла",
+    "am1": "AM I", "am2": "AM II", "am3": "AM III", "am4": "AM IV", "am5": "AM V",
+    "scmats": "стальных Cmats", "alloys": "Rare Alloys", "pipe": "труб", "rmatl": "Rare Materials",
+    "pcmats": "Processed Cmats", "cmats": "Cmats", "concrete": "бетона", "enriched": "обогащённой нефти",
+    "heavy_oil": "тяжёлой нефти", "petrol": "бензина", "coke": "кокса", "bmats": "бматов", "emats": "эматов",
+    "hemats": "хематов", "rmats": "рматов", "diesel": "дизеля", "gravel": "гравия",
+}
+RAW = ("salvage", "components", "sulfur", "coal", "oil", "water", "rare_metal")
+RES_MAT = {"b": "bmats", "e": "emats", "h": "hemats", "r": "rmats"}
 ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5}
 ASSEMBLY_RE = re.compile(r"(?:assembly(?:\s*mat\w*)?|ассембл\w*|сборочн\w*(?:\s*мат\w*)?|(?<![a-zа-я])am|(?<![a-zа-я])ам)"
                          r"\s*[-.]?\s*(v|iv|iii|ii|i|[1-5])(?![\d.,a-z])"
                          r"|мат\w*\s*([1-5])\s*(?:-?го\s*)?тир\w*|([1-5])\s*(?:-?го\s*)?тир\w*")
 
 
-def assembly_raw(tier: int, n: int) -> dict[str, int]:
-    """Всё сырьё на n штук тира (AM V раскладывается на AM I и II)."""
-    out: dict[str, int] = {}
-    for k, v in ASSEMBLY[tier][1].items():
-        if k in ("am1", "am2"):
-            for kk, vv in assembly_raw(1 if k == "am1" else 2, v * n).items():
-                out[kk] = out.get(kk, 0) + vv
-        else:
-            out[k] = out.get(k, 0) + v * n
-    return out
+def qty(key: str, v: float) -> str:
+    v = round(v)
+    return f"{v:,}".replace(",", " ") + (" л " if key in LIQUID else " ") + GEN[key]
 
 
-def raw_fmt(d: dict[str, int]) -> str:
-    return " · ".join(f"{v:,} {RAW_NAMES[k]}".replace(",", " ") for k, v in d.items() if v) or "—"
+def qty_fmt(d: dict[str, float]) -> str:
+    return " · ".join(qty(k, v) for k, v in d.items() if v) or "—"
+
+
+def expand(demand: dict[str, float]) -> tuple[dict[str, int], dict[str, float], dict[str, float]]:
+    """Раскладывает спрос до сырья. → (партий по материалам, сырьё, минут по цехам)."""
+    need = dict(demand)
+    batches: dict[str, int] = {}
+    minutes: dict[str, float] = {}
+    for key in ORDER:
+        if need.get(key, 0) <= 0:
+            continue
+        _, where, inputs, _, sec, out, _ = MATS[key]
+        b = -(-round(need.pop(key)) // out)
+        batches[key] = b
+        minutes[where] = minutes.get(where, 0) + b * sec / 60
+        for k, v in inputs.items():
+            need[k] = need.get(k, 0) + v * b
+    raw = {k: need[k] for k in RAW if need.get(k)}
+    return batches, raw, minutes
 
 
 MPF_STEPS = (0.9, 0.8, 0.7, 0.6, 0.5)  # скидка MPF по ящикам заказа: 10 %, 20 %… 50 %
@@ -139,7 +192,7 @@ def mpf_vehicle_cost(per_vehicle: dict[str, int], count: int) -> dict[str, int]:
     return {r: round(v * factor) for r, v in per_vehicle.items()}
 
 
-NUMBER = re.compile(r"(?<![\d.,])(\d{1,4})(?![\d.,]*\s*мм)(?![.,]\d)")
+NUMBER = re.compile(r"(?<![\d.,])(\d{1,6})(?![\d.,]*\s*мм)(?![.,]\d)")
 
 
 def _load(path) -> dict:
@@ -179,10 +232,11 @@ def parse(text: str) -> tuple[list[tuple[str, int]], int]:
             tier = ROMAN.get(tier_s, None) or int(tier_s)
             rest = chunk[:am.start()] + " " + chunk[am.end():]
             n = NUMBER.search(rest)
-            found.append((f"a:{tier}", int(n.group(1)) if n else 1))
+            found.append((f"m:am{tier}", int(n.group(1)) if n else 1))
             continue
         hit = None
-        for key, aliases in [(k, v[3]) for k, v in table.items()] + [("v:" + k, v[2]) for k, v in VEHICLES.items()]:
+        for key, aliases in [(k, v[3]) for k, v in table.items()] + [("v:" + k, v[2]) for k, v in VEHICLES.items()] \
+                + [("m:" + k, v[6]) for k, v in MATS.items()]:
             for a in aliases:
                 m = re.search(a, chunk)
                 if m and (hit is None or len(m.group(0)) > len(hit[1].group(0))):
@@ -192,10 +246,10 @@ def parse(text: str) -> tuple[list[tuple[str, int]], int]:
             continue
         rest = chunk[:hit[1].start()] + " " + chunk[hit[1].end():]
         n = NUMBER.search(rest)
-        if n is None and not hit[0].startswith("v:"):
+        if n is None and hit[0][:2] not in ("v:", "m:"):
             unknown += 1
             continue
-        found.append((hit[0], int(n.group(1)) if n else 1))  # технику без числа считаем за 1
+        found.append((hit[0], int(n.group(1)) if n else 1))  # технику и материалы без числа — за 1
     return found, unknown
 
 
@@ -203,7 +257,7 @@ def totals(found: list[tuple[str, int]]) -> dict[str, int]:
     table = prices()
     sums = {r: 0 for r in RES}
     for key, n in found:
-        if key.startswith("a:"):
+        if key.startswith("m:"):
             continue
         cost = VEHICLES[key[2:]][1] if key.startswith("v:") else table[key][1]
         for r, v in cost.items():
@@ -217,27 +271,25 @@ def fmt(sums: dict[str, int], factor: float = 1.0) -> str:
 
 
 def report(text: str) -> discord.Embed:
-    """Ответ калькулятора: по позициям, итог завода и MPF, рейсы бматов."""
+    """Ответ калькулятора: по позициям, итог завода и MPF, рейсы, вся цепочка до сырья."""
     found, unknown = parse(text)
     if not found:
         return discord.Embed(title="🧮 Калькулятор", color=discord.Color.orange(),
-                             description="Не распознал ни одной позиции.\nПример: `25 рубашек, 10 ящиков 7.62, 5 ящиков 120мм`")
+                             description="Не распознал ни одной позиции.\nПример: `25 рубашек, 10 ящиков 7.62, "
+                                         "5 мешков бетона, 3 AM IV`")
     table = prices()
     rows, mpf = [], {r: 0 for r in RES}
-    asm_raw: dict[str, int] = {}
-    asm_time: dict[str, int] = {}
+    demand: dict[str, float] = {}
     for k, n in found:
-        if k.startswith("a:"):
-            tier = int(k[2:])
-            where, inputs, mw, minutes = ASSEMBLY[tier]
-            rows.append(f"⚙️ Сборочные материалы {'I' * tier if tier < 4 else 'IV' if tier == 4 else 'V'} — {n} шт. → "
-                        f"{raw_fmt({kk: v * n for kk, v in inputs.items()})} · {mw} МВт · {where}")
-            for kk, v in assembly_raw(tier, n).items():
-                asm_raw[kk] = asm_raw.get(kk, 0) + v
-            asm_time[where] = asm_time.get(where, 0) + minutes * n
-            if tier == 5:  # внутри — по 10 AM I и AM II на кузнице
-                forge = ASSEMBLY[1][0]
-                asm_time[forge] = asm_time.get(forge, 0) + (10 * ASSEMBLY[1][3] + 10 * ASSEMBLY[2][3]) * n
+        if k.startswith("m:"):
+            key = k[2:]
+            name, where, inputs, mw, _, out, _ = MATS[key]
+            b = -(-n // out)
+            unit = " л" if key in LIQUID else " шт."
+            power = f" · {mw:g} МВт" if mw else ""
+            rows.append(f"⚙️ {name} — {n:,}{unit} → {qty_fmt({kk: v * b for kk, v in inputs.items()})}{power} · {where}"
+                        .replace(",", " "))
+            demand[key] = demand.get(key, 0) + n
             continue
         if k.startswith("v:"):
             name, cost, _ = VEHICLES[k[2:]]
@@ -256,23 +308,34 @@ def report(text: str) -> discord.Embed:
             trips = -(-sums["b"] // BMATS_PER_TRUCK)
             text += f"\n🚚 ~{trips} {'рейс' if trips == 1 else 'рейса' if trips < 5 else 'рейсов'} грузовика бматов"
         text += f"\n**В MPF:** ~{fmt(mpf)}"
-    if asm_raw:
-        text += f"\n**Сборочные — всё сырьё:** {raw_fmt(asm_raw)}"
-        text += "\n⏱️ " + " · ".join(f"{w}: ~{m} мин" for w, m in asm_time.items())
-        if any(k == "a:5" for k, _ in found):
-            text += "\n*AM V включает 10 AM I и 10 AM II на штуку — они уже разложены в сырьё*"
+    for r, v in sums.items():
+        if v:
+            demand[RES_MAT[r]] = demand.get(RES_MAT[r], 0) + v
+    batches, raw, minutes = expand(demand)
+    asked: dict[str, int] = {}
+    for k, n in found:
+        if k.startswith("m:"):
+            asked[k[2:]] = asked.get(k[2:], 0) + n
+    inter = {k: b * MATS[k][5] - asked.get(k, 0) for k, b in batches.items() if k not in RES_MAT.values()}
+    inter = {k: v for k, v in inter.items() if v > 0 and (k not in asked or v >= MATS[k][5])}
+    if inter:
+        text += f"\n**По пути сделать:** {qty_fmt(inter)}"
+    if raw:
+        text += f"\n**Сырьё на всё:** {qty_fmt(raw)}"
+        text += "\n⏱️ " + " · ".join(f"{w}: ~{-(-round(m * 60) // 60)} мин" for w, m in minutes.items() if m >= 0.5)
     if any(k.startswith("v:") for k, _ in found):
         text += "\n*в MPF техника — целыми ящиками по 3 машины*"
     if unknown:
-        text += f"\n*не посчитано строк: {unknown}* — названия смотрите в `/цена`"
+        text += f"\n*не посчитано строк: {unknown}*"
     e = discord.Embed(title="🧮 Калькулятор", description=text[:4000], color=discord.Color.orange())
-    e.set_footer(text="Снабжение — в ящиках, техника и сборочные — в штуках (MPF: ящик = 3 машины). Только Колония.")
+    e.set_footer(text="Снабжение — в ящиках, техника и материалы — в штуках, жидкости — в литрах. "
+                      "Сырьё — по базовым рецептам. Только Колония.")
     return e
 
 
 class CalcModal(discord.ui.Modal, title="🧮 Калькулятор"):
     items = discord.ui.TextInput(label="Что посчитать", style=discord.TextStyle.paragraph, max_length=1000,
-                                 placeholder="25 рубашек\n10 ящиков 7.62\n2 хатчета, 3 скорпиона")
+                                 placeholder="25 рубашек\n10 ящиков 7.62\n2 хатчета\n5 мешков бетона, 3 AM IV, 500 л бензина")
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_message(embed=report(self.items.value), ephemeral=True, delete_after=600)
