@@ -1004,7 +1004,6 @@ MENU = [
     ("report", "Связь с командованием", "📨"),
     ("proposal", "Предложение Легиону", "💡"),
     ("breakwar", "Брейквар", "🏖️"),
-    ("damage", "Калькулятор урона", "💥"),
     ("help", "Помощь", "❓"),
 ]
 
@@ -1061,9 +1060,6 @@ class LegionPanel(discord.ui.View):
             vac = profiles.db.vacation(user.id)
             text = (f"🏖️ Вы в брейкваре до <t:{vac['until']}:D>." if vac else "🏖️ Брейквар — отметить отсутствие.")
             await say(interaction, text, view=BreakwarView(bool(vac)))
-        elif choice == "damage":
-            from cogs.damage import ModeView, mode_embed
-            await say(interaction, embed=mode_embed(), view=ModeView())
         elif choice == "help":
             from cogs.help import build_help
             await say(interaction, embed=build_help(user))

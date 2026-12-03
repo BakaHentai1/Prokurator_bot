@@ -467,19 +467,23 @@ class DamageModal(discord.ui.Modal):
         await interaction.response.send_message(embed=embed, ephemeral=True, delete_after=600)
 
 
-class ModeView(discord.ui.View):
-    """«💥 Калькулятор урона» в панели Легиона: выбрать PvE или PvP."""
+class DamagePanel(discord.ui.View):
+    """Закреплённая панель в ветке «💥 Калькулятор урона»: выбрать PvE или PvP (работает после перезапуска)."""
 
     def __init__(self) -> None:
-        super().__init__(timeout=300)
+        super().__init__(timeout=None)
 
-    @discord.ui.button(label="PvE — постройки", emoji="🏰", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="PvE — постройки", emoji="🏰", style=discord.ButtonStyle.primary, custom_id="dmg:pve")
     async def pve(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_modal(DamageModal("pve"))
 
-    @discord.ui.button(label="PvP — техника и пехота", emoji="⚔️", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="PvP — техника и пехота", emoji="⚔️", style=discord.ButtonStyle.danger,
+                       custom_id="dmg:pvp")
     async def pvp(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_modal(DamageModal("pvp"))
+
+
+ModeView = DamagePanel
 
 
 def mode_embed() -> discord.Embed:
@@ -550,4 +554,5 @@ class Damage(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
+    bot.add_view(DamagePanel())
     await bot.add_cog(Damage())

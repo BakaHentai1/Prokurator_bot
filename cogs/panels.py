@@ -19,7 +19,7 @@ STATE_FILE = config.DATA_DIR / "panels.json"
 _locks: dict[str, asyncio.Lock] = {}
 
 
-def _spec(key: str) -> dict:
+def _spec(key: str, client: Optional[discord.Client] = None) -> dict:
     """Что за панель: канал, название ветки, содержимое, кого звать, по каким кнопкам узнать старую панель."""
     if key == "consulate":
         from cogs.compact import consulate_panel
@@ -35,7 +35,22 @@ def _spec(key: str) -> dict:
         return {"channel": config.SENATE_CHANNEL_ID, "name": "🏛️ Панель Сената", "title": "Сената",
                 "embed": panel_embed, "view": lambda: senate_panel()(), "roles": ids,
                 "old": {"sen:menu", "sen:dossier", "sen:blacklist"}}
+    if key == "damage":  # пока видят только старшие: Принцепс, Сенат, Консулы, Легаты
+        from cogs.damage import DamagePanel, mode_embed
+        ids = [config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID, config.CONSUL_ROLE_ID, config.LEGATE_ROLE_ID]
+        return {"channel": legion_channel_id(client), "name": "💥 Калькулятор урона", "title": "калькулятора урона",
+                "embed": mode_embed, "view": DamagePanel, "roles": ids, "old": set()}
     raise KeyError(key)
+
+
+def legion_channel_id(client: Optional[discord.Client]) -> int:
+    """Канал Легиона (по названию «легион»), иначе чат Легиона."""
+    guild = client.get_guild(config.GUILD_ID) if client else None
+    if guild is not None:
+        for c in guild.text_channels:
+            if "легион" in c.name.casefold():
+                return c.id
+    return config.LEGION_CHAT_CHANNEL_ID or 0
 
 
 def _all() -> dict:
@@ -116,7 +131,7 @@ async def _drop_old(client: discord.Client, channel, spec: dict, keep_id: Option
 async def _ensure(client: discord.Client, key: str, repost: bool) -> Optional[discord.Thread]:
     from cogs.janitor import edit_cached
     from cogs.util import get_thread, ping_briefly
-    spec = _spec(key)
+    spec = _spec(key, client)
     channel = client.get_channel(spec["channel"] or 0)
     if channel is None:
         return None
@@ -175,7 +190,7 @@ class Panels(commands.Cog):
 
     @tasks.loop(hours=6)
     async def keeper(self) -> None:
-        for key in ("consulate", "senate"):
+        for key in ("consulate", "senate", "damage"):
             try:
                 await ensure(self.bot, key)
             except Exception:

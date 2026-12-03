@@ -698,8 +698,14 @@ async def t_damage():
     finally:
         DM.kill_embed = orig
     assert seen == [("150mm", "Trench (T3)")], seen
-    import cogs.legion as LG
-    assert "damage" in [o.value for o in LG.LegionPanel().menu.options]
+    import cogs.panels as PN
+    chan = Text("легион")
+    F.chans[chan.id] = chan
+    config.LEGION_CHAT_CHANNEL_ID = chan.id
+    config.LEGATE_ROLE_ID = 52
+    thread = await PN.ensure(F.client(), "damage")
+    assert thread is not None and any("калькулятора урона" in str(e) and "52" in str(e) for e in F.log), F.log
+    assert [c.custom_id for c in DM.DamagePanel().children] == ["dmg:pve", "dmg:pvp"]
     assert DM.resolve("солдат", "t") == "Warden" and "бронежилете" in DM.answer("7.62", "солдат").description
     for mode in ("pve", "pvp"):
         mm = DM.DamageModal(mode)
