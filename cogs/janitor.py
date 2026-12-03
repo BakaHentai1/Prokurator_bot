@@ -88,6 +88,8 @@ _orig_webhook_send = discord.Webhook.send
 
 
 async def _send_message(self, *args, **kwargs):
+    if "view" in kwargs and kwargs["view"] is None:
+        kwargs.pop("view")  # discord.py падает на view=None — «без кнопок» значит просто не передавать
     result = await _orig_send(self, *args, **kwargs)
     if kwargs.get("ephemeral") and kwargs.get("delete_after") is None:
         forget_later(self._parent, message_id=getattr(result, "message_id", None))
