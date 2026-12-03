@@ -339,6 +339,24 @@ async def t_wh_personal_to_officer():
     assert not any(e[0] == "remove_user" for e in F.log)
 
 
+@check("Склад: офицерский → общий — та же ветка и пинг Фабрумов")
+async def t_wh_officer_to_general():
+    sec = Text("секретариум")
+    F.chans[sec.id] = sec
+    config.SECRETARIUM_CHANNEL_ID = sec.id
+    config.OFFICER_WAREHOUSE_CHANNEL_ID = 0
+    config.FABRUM_ROLE_ID = 61
+    W.schedule_list = lambda *a, **k: None
+    cl = F.client()
+    wid = new_wh("officer")
+    await W.publish_card(cl, wid)
+    tid = W.thread_id(wid)
+    W.db.update(wid, category="general")
+    await W.change_category(cl, wid, "officer")
+    assert W.thread_id(wid) == tid
+    assert any("стал общим" in str(e) and "61" in str(e) for e in F.log), F.log
+
+
 @check("Склад: список по группам, срок перед владельцем")
 async def t_wh_list():
     new_wh("officer", "А")

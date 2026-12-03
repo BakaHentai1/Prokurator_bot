@@ -1,6 +1,7 @@
 """Уборщик: чтобы в каналах не копился мусор.
 
-1. Ответы «Только вы видите это сообщение» удаляются через 10 минут
+0. Системные сообщения Discord (добавил/убрал из ветки, переименовал…) — через 5 секунд, кроме журналов.
+1. Ответы «Только вы видите это сообщение» удаляются через 30 секунд
    (после каждого нажатия в окне — отсчёт заново; очередь переживает перезапуск).
 2. Временные объявления в каналах (напоминания, «не явился», «MPF ждёт» и т. п.)
    ставятся в очередь через later() и удаляются в срок — очередь переживает перезапуск.
@@ -37,7 +38,8 @@ CLOSED_CARDS = [
 # Очередь хранится в файле — удаление не теряется и после перезапуска бота
 # (Discord позволяет удалить такое сообщение в течение 15 минут).
 
-EPHEMERAL_TTL = 60          # скрытые ответы живут минуту (после каждого нажатия — заново)
+EPHEMERAL_TTL = 30          # скрытые ответы живут 30 секунд (после каждого нажатия — заново)
+SYSTEM_TTL = 5              # системные сообщения Discord — 5 секунд
 MODAL_TTL = 10 * 60         # пока открыто окно для ввода — сообщение под ним не трогаем
 TOKEN_LIFE = 15 * 60 - 30
 EPH_QUEUE = config.DATA_DIR / "ephemeral.json"
@@ -305,12 +307,24 @@ class Janitor(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        """«X добавляет Y к ветке» — убрать сразу."""
-        if message.type == discord.MessageType.recipient_add and message.guild is not None:
+        """Системные сообщения («добавил в ветку», «убрал из ветки», «переименовал», «закрепил»…)
+        удаляются через 5 секунд — везде, кроме журналов."""
+        if message.guild is None or not message.is_system():
+            return
+        channel = message.channel
+        journals = {config.AUDIT_CHANNEL_ID, config.ARCHIVE_CHANNEL_ID} - {0, None}
+        if channel.id in journals or getattr(channel, "parent_id", None) in journals:
+            return
+
+        async def drop() -> None:
+            await asyncio.sleep(SYSTEM_TTL)
             try:
                 await message.delete()
             except discord.HTTPException:
                 pass
+        asyncio.get_running_loop().create_task(drop())
+
+    async def cog_load(self) -> None:
         self.sweep.start()
         self.cards.start()
         self.ephemeral.start()
@@ -352,7 +366,7 @@ class Janitor(commands.Cog):
             await asyncio.sleep(0.5)
         _save(keep)
 
-    @tasks.loop(seconds=30)
+    @tasks.loop(seconds=5)
     async def ephemeral(self) -> None:
         await sweep_ephemeral(self.bot)
 

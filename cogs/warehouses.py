@@ -332,6 +332,24 @@ def officer_mentions(guild: Optional[discord.Guild]) -> str:
     return " ".join(f"<@&{i}>" for i in sorted(ids))
 
 
+async def change_category(client: discord.Client, wid: int, old: str) -> Optional[str]:
+    """Сменилась категория. Офицерский → общий: ветка та же, Фабрумов зовут пингом.
+    Любая другая смена — ветка пересоздаётся с нужным составом (никого не кикаем по одному)."""
+    wh = db.get(wid)
+    if wh is not None and old == "officer" and wh["category"] == "general":
+        before = thread_id(wid)
+        error = await publish_card(client, wid)
+        thread = await _get_thread(client, thread_id(wid))
+        if thread is not None and thread.id == before:  # ветку не пришлось пересоздавать — позвать
+            from cogs.prefecture import fabrum_plus_mentions
+            mentions = fabrum_plus_mentions(thread.guild)
+            if mentions:
+                await ping_briefly(thread, f"📦 Склад стал общим — {mentions}")
+        return error
+    await delete_thread(client, wid)
+    return await publish_card(client, wid)
+
+
 async def deny(interaction: discord.Interaction, text: str = "⛔ Недостаточно прав для этого действия.") -> None:
     if interaction.response.is_done():
         await interaction.followup.send(text, ephemeral=True)
@@ -608,8 +626,9 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
     private = personal or wh["category"] == "officer"  # офицерский — закрытая ветка: только офицеры
     target = client.get_channel(target_channel_id(wh))
     thread = await _get_thread(client, thread_id(wid))
-    if thread is not None and (thread.parent_id != target_channel_id(wh)
-                               or (thread.type == discord.ChannelType.private_thread) != private):
+    closed_thread = thread is not None and thread.type == discord.ChannelType.private_thread
+    if thread is not None and (thread.parent_id != target_channel_id(wh) or (
+            closed_thread != private and not (closed_thread and wh["category"] == "general"))):
         await delete_thread(client, wid)  # сменилась категория — ветка нужна другая
         thread = None
 
@@ -1116,9 +1135,10 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
         if not notes:
             await interaction.followup.send("Ничего не изменилось.", ephemeral=True)
             return
-        if "категория" in notes:  # другая категория — ветка пересоздаётся с нужным составом
-            await delete_thread(interaction.client, wh["id"])
-        error = await publish_card(interaction.client, wh["id"])
+        if "категория" in notes:
+            error = await change_category(interaction.client, wh["id"], wh["category"])
+        else:
+            error = await publish_card(interaction.client, wh["id"])
         if owner_changed:
             await hand_over_thread(interaction.client, db.get(wh["id"]), wh["owner_id"], new_owner)
         await interaction.followup.send(error or f"✅ Изменено: {', '.join(notes)}.", ephemeral=True)
@@ -1269,8 +1289,7 @@ class StatusView(discord.ui.View):
         db.update(wh["id"], category=new)
         await interaction.response.edit_message(content=f"✅ Категория: {CATEGORIES[new]}", view=None)
         await audit(interaction.client, interaction.user, wh, "category", f"{CATEGORIES[wh['category']]} → {CATEGORIES[new]}")
-        await delete_thread(interaction.client, wh["id"])  # другая категория — новая ветка с нужным составом
-        error = await publish_card(interaction.client, wh["id"])
+        error = await change_category(interaction.client, wh["id"], wh["category"])
         if error:
             await interaction.followup.send(error, ephemeral=True)
 
@@ -1666,8 +1685,8 @@ def wh_option(w: dict) -> discord.SelectOption:
 _cleanup_pending: set[int] = set()
 
 
-def drop_added_later(thread, delay: int = 60) -> None:
-    """Через минуту убрать из ветки служебные «… добавил … в ветку»."""
+def drop_added_later(thread, delay: int = 5) -> None:
+    """Через 5 секунд убрать из ветки служебные «… добавил … в ветку»."""
     if thread.id in _cleanup_pending:
         return
     _cleanup_pending.add(thread.id)
