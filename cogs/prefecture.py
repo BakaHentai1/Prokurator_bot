@@ -30,8 +30,8 @@ log = logging.getLogger("prefecture")
 DB_PATH: Path = config.DATA_DIR / "prefecture.db"
 
 STATUSES = {
-    "new": ("🆕 Новый", discord.Color.blurple()),
-    "taken": ("🙋 Взят", discord.Color.gold()),
+    "new": ("🆕 Новый заказ", discord.Color.blurple()),
+    "taken": ("🙋 Заказ принят", discord.Color.gold()),
     "production": ("🏭 В производстве", discord.Color.orange()),
     "shipped": ("🚚 Отправлен", discord.Color.teal()),
     "delivered": ("✅ Выполнено", discord.Color.green()),
