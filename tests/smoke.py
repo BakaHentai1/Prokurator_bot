@@ -242,6 +242,8 @@ async def t_calc():
     assert len(CA.CalcModal().items.placeholder) <= 100
     v = CA.report("2 хатчета, фальшион").description
     assert "230 рматов" in v and "135 рматов" in v and "ящиками по 3" in v, v
+    a = CA.report("10 ам1, 2 am5").description
+    assert "150 скрапа" in a and "Forge): ~50 мин" in a, a
 
 
 @check("Заказ: отказ последнего исполнителя → «Ждёт выполнения»")

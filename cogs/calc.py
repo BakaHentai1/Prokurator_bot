@@ -96,6 +96,39 @@ VEHICLES: dict[str, tuple] = {
     "lamploader": ('Rooster Lamploader', {"b": 100}, [r"lamploader"]),
     "tumblebox": ('Rooster Tumblebox', {"b": 100}, [r"tumblebox"]),
 }
+# Сборочные материалы (Assembly Materials): тир → (где делают, {сырьё: на 1 шт.}, МВт, минут на 1 шт.)
+ASSEMBLY = {
+    1: ("Материальный завод (Forge)", {"salvage": 15, "coke": 75}, 2, 1),
+    2: ("Материальный завод (Forge)", {"salvage": 15, "petrol": 50}, 2, 1),
+    3: ("Металлургический (Blast Furnace)", {"cmats": 3, "sulfur": 20}, 5, 2),
+    4: ("Металлургический (Blast Furnace)", {"pcmats": 1, "heavy_oil": 66}, 5, 2),
+    5: ("Металлургический (Engineering Station)", {"scmats": 3, "coke": 245, "am1": 10, "am2": 10}, 8, 2),
+}
+RAW_NAMES = {"salvage": "скрапа", "coke": "кокса", "petrol": "л бензина", "cmats": "Cmats", "sulfur": "серы",
+             "pcmats": "Processed Cmats", "heavy_oil": "л тяжёлой нефти", "scmats": "стальных Cmats",
+             "am1": "AM I", "am2": "AM II"}
+ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5}
+ASSEMBLY_RE = re.compile(r"(?:assembly(?:\s*mat\w*)?|ассембл\w*|сборочн\w*(?:\s*мат\w*)?|(?<![a-zа-я])am|(?<![a-zа-я])ам)"
+                         r"\s*[-.]?\s*(v|iv|iii|ii|i|[1-5])(?![\d.,a-z])"
+                         r"|мат\w*\s*([1-5])\s*(?:-?го\s*)?тир\w*|([1-5])\s*(?:-?го\s*)?тир\w*")
+
+
+def assembly_raw(tier: int, n: int) -> dict[str, int]:
+    """Всё сырьё на n штук тира (AM V раскладывается на AM I и II)."""
+    out: dict[str, int] = {}
+    for k, v in ASSEMBLY[tier][1].items():
+        if k in ("am1", "am2"):
+            for kk, vv in assembly_raw(1 if k == "am1" else 2, v * n).items():
+                out[kk] = out.get(kk, 0) + vv
+        else:
+            out[k] = out.get(k, 0) + v * n
+    return out
+
+
+def raw_fmt(d: dict[str, int]) -> str:
+    return " · ".join(f"{v:,} {RAW_NAMES[k]}".replace(",", " ") for k, v in d.items() if v) or "—"
+
+
 MPF_STEPS = (0.9, 0.8, 0.7, 0.6, 0.5)  # скидка MPF по ящикам заказа: 10 %, 20 %… 50 %
 
 
@@ -140,6 +173,14 @@ def parse(text: str) -> tuple[list[tuple[str, int]], int]:
         chunk = chunk.strip()
         if not chunk:
             continue
+        am = ASSEMBLY_RE.search(chunk)
+        if am:
+            tier_s = next(g for g in am.groups() if g)
+            tier = ROMAN.get(tier_s, None) or int(tier_s)
+            rest = chunk[:am.start()] + " " + chunk[am.end():]
+            n = NUMBER.search(rest)
+            found.append((f"a:{tier}", int(n.group(1)) if n else 1))
+            continue
         hit = None
         for key, aliases in [(k, v[3]) for k, v in table.items()] + [("v:" + k, v[2]) for k, v in VEHICLES.items()]:
             for a in aliases:
@@ -162,6 +203,8 @@ def totals(found: list[tuple[str, int]]) -> dict[str, int]:
     table = prices()
     sums = {r: 0 for r in RES}
     for key, n in found:
+        if key.startswith("a:"):
+            continue
         cost = VEHICLES[key[2:]][1] if key.startswith("v:") else table[key][1]
         for r, v in cost.items():
             sums[r] += v * n
@@ -181,7 +224,21 @@ def report(text: str) -> discord.Embed:
                              description="Не распознал ни одной позиции.\nПример: `25 рубашек, 10 ящиков 7.62, 5 ящиков 120мм`")
     table = prices()
     rows, mpf = [], {r: 0 for r in RES}
+    asm_raw: dict[str, int] = {}
+    asm_time: dict[str, int] = {}
     for k, n in found:
+        if k.startswith("a:"):
+            tier = int(k[2:])
+            where, inputs, mw, minutes = ASSEMBLY[tier]
+            rows.append(f"⚙️ Сборочные материалы {'I' * tier if tier < 4 else 'IV' if tier == 4 else 'V'} — {n} шт. → "
+                        f"{raw_fmt({kk: v * n for kk, v in inputs.items()})} · {mw} МВт · {where}")
+            for kk, v in assembly_raw(tier, n).items():
+                asm_raw[kk] = asm_raw.get(kk, 0) + v
+            asm_time[where] = asm_time.get(where, 0) + minutes * n
+            if tier == 5:  # внутри — по 10 AM I и AM II на кузнице
+                forge = ASSEMBLY[1][0]
+                asm_time[forge] = asm_time.get(forge, 0) + (10 * ASSEMBLY[1][3] + 10 * ASSEMBLY[2][3]) * n
+            continue
         if k.startswith("v:"):
             name, cost, _ = VEHICLES[k[2:]]
             rows.append(f"🚗 {name} — {n} шт. → {fmt({r: v * n for r, v in cost.items()})}")
@@ -192,17 +249,24 @@ def report(text: str) -> discord.Embed:
             for r, v in table[k][1].items():
                 mpf[r] += round(v * n * MPF_FULL_ORDER)
     sums = totals(found)
-    text = "\n".join(rows) + f"\n\n**Итого (завод / гараж):** {fmt(sums)}"
-    if sums["b"]:
-        trips = -(-sums["b"] // BMATS_PER_TRUCK)
-        text += f"\n🚚 ~{trips} {'рейс' if trips == 1 else 'рейса' if trips < 5 else 'рейсов'} грузовика бматов"
-    text += f"\n**В MPF:** ~{fmt(mpf)}"
+    text = "\n".join(rows) + "\n"
+    if any(sums.values()):
+        text += f"\n**Итого (завод / гараж):** {fmt(sums)}"
+        if sums["b"]:
+            trips = -(-sums["b"] // BMATS_PER_TRUCK)
+            text += f"\n🚚 ~{trips} {'рейс' if trips == 1 else 'рейса' if trips < 5 else 'рейсов'} грузовика бматов"
+        text += f"\n**В MPF:** ~{fmt(mpf)}"
+    if asm_raw:
+        text += f"\n**Сборочные — всё сырьё:** {raw_fmt(asm_raw)}"
+        text += "\n⏱️ " + " · ".join(f"{w}: ~{m} мин" for w, m in asm_time.items())
+        if any(k == "a:5" for k, _ in found):
+            text += "\n*AM V включает 10 AM I и 10 AM II на штуку — они уже разложены в сырьё*"
     if any(k.startswith("v:") for k, _ in found):
         text += "\n*в MPF техника — целыми ящиками по 3 машины*"
     if unknown:
         text += f"\n*не посчитано строк: {unknown}* — названия смотрите в `/цена`"
     e = discord.Embed(title="🧮 Калькулятор", description=text[:4000], color=discord.Color.orange())
-    e.set_footer(text="Снабжение — в ящиках, техника — в штуках (MPF: ящик = 3 машины). Только Колония.")
+    e.set_footer(text="Снабжение — в ящиках, техника и сборочные — в штуках (MPF: ящик = 3 машины). Только Колония.")
     return e
 
 
