@@ -250,6 +250,10 @@ async def t_calc():
     assert CA.parse("1.5к биматов, 1к труб, 5 пцматов, 10 конкрита, 10 фляшек, 2 мпт, жук")[0] == [
         ("m:bmats", 1500), ("m:rmats", 1000), ("m:pcmats", 5), ("m:concrete", 10), ("msupp", 10),
         ("v:falchion", 2), ("v:scorpion", 1)]
+    assert CA.parse("бт, 2 ланса 46, супертанк, эсминец, лёгкая подлодка, 3 ганбота")[0] == [
+        ("m:lance36", 1), ("m:sarissa", 2), ("m:ares", 1), ("m:conqueror", 1), ("v:palaemon", 1), ("v:charon", 3)]
+    t = CA.report("титан").description
+    assert "130 200 скрапа" in t and "3 200 редкого металла" in t and "Сухой док" in t, t
     assert CA.parse("300 ематов, 50 хематов, 5 балок")[0] == [("m:emats", 300), ("m:hemats", 50), ("beam", 5)]
 
 

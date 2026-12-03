@@ -95,12 +95,81 @@ VEHICLES: dict[str, tuple] = {
     "junkwagon": ('Rooster Junkwagon', {"b": 100}, [r"junkwagon", r"джанквагон"]),
     "lamploader": ('Rooster Lamploader', {"b": 100}, [r"lamploader"]),
     "tumblebox": ('Rooster Tumblebox', {"b": 100}, [r"tumblebox"]),
+    # корабли верфи (Shipyard) и катера
+    "charon": ('Type C "Charon" (канонерка)', {"r": 140}, [r"харон", r"charon", r"канонерк", r"ганбот", r"gunboat"]),
+    "strider": ('Strider (ганшип)', {"b": 500}, [r"страйдер", r"strider", r"ганшип", r"gunship"]),
+    "lucian": ('Type B "Lucian" (осадный катер)', {"r": 100},
+               [r"люциан", r"lucian", r"осадн\w*\s*(?:лодк|катер|корабл)", r"siege\s*boat"]),
+    "sombre": ('K-81e "Sombre" (пехотный катер)', {"b": 200},
+               [r"сомбр", r"sombre", r"пехотн\w*\s*(?:лодк|катер)", r"infantry\s*boat"]),
+    "palaemon": ('AF-e "Palaemon" (лёгкая подлодка)', {"r": 125},
+                 [r"палемон", r"palaemon", r"л[её]гк\w*\s*подлодк\w*", r"л[её]гк\w*\s*подводн\w*\s*лодк\w*",
+                  r"light\s*sub"]),
+    "trawler": ('Type F "Abyss Trawler" (охотник)', {"b": 300}, [r"траулер", r"trawler", r"abyss"]),
+    "bellweather": ('Bellweather by VAC (минный катер)', {"b": 150},
+                    [r"беллвез", r"bellweather", r"минн\w*\s*(?:лодк|катер)", r"mine\s*boat"]),
+    "aquatipper": ('BMS Aquatipper (баржа)', {"b": 150}, [r"акватип", r"aquatipper", r"барж", r"barge"]),
+    "ironship": ('BMS Ironship (фрейтер)', {"b": 500},
+                 [r"айроншип", r"ironship", r"фрейтер", r"freighter", r"грузов\w*\s*корабл"]),
+    "krokodil": ('Das Krokodil by VAC (лёгкий фрейтер)', {"b": 100},
+                 [r"крокодил", r"krokodil", r"light\s*freighter", r"л[её]гк\w*\s*(?:фрейтер|грузов\w*\s*корабл)"]),
+    "grouper": ('BMS Grouper (моторка)', {"b": 60}, [r"моторк", r"motorboat", r"grouper", r"групер"]),
+    "interceptor": ('Interceptor PA-12 (десантный)', {"b": 10},
+                    [r"интерсептор", r"interceptor", r"pa-?\s*12", r"десантн\w*\s*корабл", r"landing\s*ship"]),
 }
+SHIPS = {"charon", "strider", "lucian", "sombre", "palaemon", "trawler", "bellweather", "aquatipper", "ironship",
+         "krokodil", "grouper", "interceptor"}
 # Материалы и ресурсы: ключ → (название, где делают, {вход: кол-во}, МВт, секунд на партию, выход партии, [как называют])
 # Жидкости — в литрах. Сырьё (скрап, компоненты, сера, уголь, нефть, вода, редкий металл) не раскладывается.
 REF, MF, FORGE = "Переработка (Refinery)", "Материальный (Materials Factory)", "Материальный (Forge)"
 MW_, BF, ES = "Металлургический (Metalworks)", "Металлургический (Blast Furnace)", "Металлургический (Engineering Station)"
+LAS, DOCK, NAVAL = "Большая сборочная (Heavy Tank Assembly)", "Сухой док (Dry Dock)", "Малая сборочная (Naval Works)"
+SAS = "Малая сборочная (Small Assembly Station)"
 MATS: dict[str, tuple] = {
+    # корабли сухого дока
+    "titan": ("⚓ Titan (линкор)", DOCK, {"hull": 20, "plating": 20, "turbine": 4}, 10, 36000, 1,
+              [r"титан", r"titan", r"линкор", r"battleship"]),
+    "poseidon": ("⚓ Poseidon (авианосец)", DOCK, {"hull": 16, "plating": 20}, 10, 36000, 1,
+                 [r"посейдон", r"poseidon", r"авианос\w*", r"carrier"]),
+    "conqueror": ("⚓ Conqueror (эсминец)", DOCK, {"hull": 12, "plating": 12}, 10, 21600, 1,
+                  [r"конк[ьу]?[еэ]рор", r"конкер", r"conqueror", r"эсмин[еец]\w*", r"дестро[ей]ер", r"destroyer"]),
+    "trident": ('⚓ AC-b "Trident" (подлодка)', DOCK, {"hull": 15, "plating": 15}, 10, 21600, 1,
+                [r"тр[еа]зуб", r"тр[аи]й?дент", r"trident", r"подлодк\w*", r"подводн\w*\s*лодк\w*", r"субмарин",
+                 r"submarine"]),
+    "bluefin": ("⚓ BMS Bluefin (склад-корабль)", DOCK, {"hull": 25, "plating": 25}, 10, 28800, 1,
+                [r"блюфин", r"bluefin", r"storage\s*ship", r"склад\w*\s*корабл"]),
+    "bowhead": ("⚓ BMS Bowhead (ресурсный)", DOCK, {"hull": 8, "plating": 15}, 10, 14400, 1,
+                [r"боухед", r"bowhead", r"resource\s*ship", r"ресурсн\w*\s*корабл"]),
+    "longhook": ("⚓ BMS Longhook (базовый)", DOCK, {"hull": 8, "plating": 15}, 10, 14400, 1,
+                 [r"лонгхук", r"longhook", r"base\s*ship", r"базов\w*\s*корабл"]),
+    "tummler": ("⚓ Tümmler by VAC (танкер)", DOCK, {"hull": 8, "plating": 15}, 10, 14400, 1,
+                [r"т[уюü]м+лер", r"t[uü]m+ler", r"танкер"]),
+    # боевые и супертанки
+    "ares": ('🛡️ O-75b "Ares" (супертанк)', LAS, {"scmats": 275, "am3": 105, "am4": 95, "am5": 105, "alloys": 3}, 8,
+             172800, 1, [r"арес", r"(?<![a-z])ares", r"супер\s*-?\s*танк\w*", r"super\s*-?\s*tank"]),
+    "lance36": ("🛡️ Lance-36 (боевой танк)", LAS, {"scmats": 50, "am3": 30, "am4": 60, "am5": 35}, 8, 64800, 1,
+                [r"lance\s*-?\s*36", r"ланс\w*\s*-?\s*36", r"(?<![а-я])ланс(?!\w*\s*-?\s*(?:25|46|50))\w*",
+                 r"lance(?!\s*-?\s*(?:25|46|50))", r"(?<![а-яa-z])бт(?![а-яa-z])", r"(?<![a-z])bt(?![a-z])",
+                 r"боев\w*\s*танк\w*", r"батл\s*-?\s*танк\w*", r"battle\s*tank"]),
+    "hasta": ('🛡️ Lance-25 "Hasta" (БТ-истребитель)', LAS, {"scmats": 60, "am3": 65, "am4": 45, "am5": 65}, 8, 86400, 1,
+              [r"хаст", r"hasta", r"lance\s*-?\s*25", r"ланс\w*\s*-?\s*25", r"(?<![а-я])бтд", r"(?<![a-z])btd"]),
+    "sarissa": ('🛡️ Lance-46 "Sarissa" (БТ-арта)', LAS, {"scmats": 150, "am3": 65, "am4": 40, "am5": 85}, 8, 86400, 1,
+                [r"сарисс?", r"sariss?a", r"lance\s*-?\s*46", r"ланс\w*\s*-?\s*46"]),
+    "lampades": ('🛡️ Lance-50 "Lampades"', LAS, {"scmats": 75, "am3": 80, "am4": 65, "am5": 70}, 8, 64800, 1,
+                 [r"лампад", r"lampad", r"lance\s*-?\s*50", r"ланс\w*\s*-?\s*50"]),
+    "ballista": ('🛡️ HC-7 "Ballista" (на шасси Скорпиона)', SAS, {"rmats": 100, "pcmats": 15, "am2": 15}, 2, 180, 1,
+                 [r"баллист", r"ballista"]),
+    "doru": ('🛡️ AB-11 "Doru" (на шасси Ахерона)', SAS, {"rmats": 20, "pcmats": 5, "am3": 3}, 2, 300, 1,
+             [r"(?<![а-я])дору", r"doru"]),
+    # морские детали
+    "turbine": ("Naval Turbine Components", NAVAL, {"am5": 20, "alloys": 20}, 2, 43200, 1,
+                [r"турбин", r"turbine"]),
+    "hull": ("Naval Hull Segments", NAVAL, {"pcmats": 60, "am1": 2, "am2": 2, "am4": 10, "alloys": 4, "thermal": 4}, 2,
+             1500, 1, [r"hull", r"корпус\w*", r"сегмент\w*\s*корп"]),
+    "plating": ("Naval Shell Plating", NAVAL, {"cmats": 2, "thermal": 1}, 2, 300, 1,
+                [r"plating", r"обшивк", r"плейтинг"]),
+    "thermal": ("Thermal Shielding", "Боеприпасный (Ammunition Factory)", {"cmats": 2, "am4": 5}, 4, 1500, 1,
+                [r"thermal", r"термо\s*-?\s*щит\w*", r"терм\w*\s*защит\w*"]),
     "am5": ("Сборочные V", ES, {"scmats": 3, "coke": 245, "am1": 10, "am2": 10}, 8, 120, 1, []),
     "scmats": ("Стальные Cmats", ES, {"pcmats": 3, "coke": 200, "sulfur": 65, "heavy_oil": 35}, 9, 90, 1,
                [r"scmat", r"сц\s*мат", r"steel\s*c?mat", r"стальн\w*\s*(?:с|c|стро)\w*", r"стальн"]),
@@ -139,6 +208,7 @@ MATS: dict[str, tuple] = {
 ORDER = list(MATS)   # сверху вниз: каждый материал раскладывается раньше своих входов
 LIQUID = {"petrol", "heavy_oil", "enriched", "diesel", "oil", "water"}
 GEN = {  # родительный падеж для «N чего»
+    "turbine": "турбин", "hull": "Hull Segments", "plating": "Shell Plating", "thermal": "Thermal Shielding",
     "salvage": "скрапа", "components": "компонентов", "sulfur": "серы", "coal": "угля", "oil": "нефти",
     "water": "воды", "rare_metal": "редкого металла",
     "am1": "AM I", "am2": "AM II", "am3": "AM III", "am4": "AM IV", "am5": "AM V",
@@ -157,11 +227,16 @@ ASSEMBLY_RE = re.compile(r"(?:assembly(?:\s*mat\w*)?|ассембл\w*|сбор�
 
 def qty(key: str, v: float) -> str:
     v = round(v)
-    return f"{v:,}".replace(",", " ") + (" л " if key in LIQUID else " ") + GEN[key]
+    return f"{v:,}".replace(",", " ") + (" л " if key in LIQUID else " ") + GEN.get(key, MATS.get(key, (key,))[0])
 
 
 def qty_fmt(d: dict[str, float]) -> str:
     return " · ".join(qty(k, v) for k, v in d.items() if v) or "—"
+
+
+def dur(minutes: float) -> str:
+    m = -(-round(minutes * 60) // 60)
+    return f"~{m} мин" if m < 120 else f"~{m / 60:.0f} ч" if m < 2880 else f"~{m / 1440:.1f} сут"
 
 
 def expand(demand: dict[str, float]) -> tuple[dict[str, int], dict[str, float], dict[str, float]]:
@@ -289,13 +364,14 @@ def report(text: str) -> discord.Embed:
             b = -(-n // out)
             unit = " л" if key in LIQUID else " шт."
             power = f" · {mw:g} МВт" if mw else ""
-            rows.append(f"⚙️ {name} — {n:,}{unit} → {qty_fmt({kk: v * b for kk, v in inputs.items()})}{power} · {where}"
+            icon = "" if name[0] in "⚓🛡" else "⚙️ "
+            rows.append(f"{icon}{name} — {n:,}{unit} → {qty_fmt({kk: v * b for kk, v in inputs.items()})}{power} · {where}"
                         .replace(",", " "))
             demand[key] = demand.get(key, 0) + n
             continue
         if k.startswith("v:"):
             name, cost, _ = VEHICLES[k[2:]]
-            rows.append(f"🚗 {name} — {n} шт. → {fmt({r: v * n for r, v in cost.items()})}")
+            rows.append(f"{'⛵' if k[2:] in SHIPS else '🚗'} {name} — {n} шт. → {fmt({r: v * n for r, v in cost.items()})}")
             for r, v in mpf_vehicle_cost(cost, n).items():
                 mpf[r] += v
         else:
@@ -324,7 +400,7 @@ def report(text: str) -> discord.Embed:
         text += f"\n**По пути сделать:** {qty_fmt(inter)}"
     if raw:
         text += f"\n**Сырьё на всё:** {qty_fmt(raw)}"
-        text += "\n⏱️ " + " · ".join(f"{w}: ~{-(-round(m * 60) // 60)} мин" for w, m in minutes.items() if m >= 0.5)
+        text += "\n⏱️ " + " · ".join(f"{w}: {dur(m)}" for w, m in minutes.items() if m >= 0.5)
     if any(k.startswith("v:") for k, _ in found):
         text += "\n*в MPF техника — целыми ящиками по 3 машины*"
     if unknown:
