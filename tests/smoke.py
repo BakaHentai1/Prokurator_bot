@@ -228,6 +228,20 @@ async def t_form_limits():
             assert len(label) <= 45, (type(f).__name__, label)
 
 
+@check("Калькулятор: кнопка в панели, отдельный подсчёт без заказа")
+async def t_calc():
+    import cogs.calc as CA
+    from cogs.compact import prefecture_panel
+    labels = [getattr(c, "label", None) for c in prefecture_panel()().children]
+    assert "Калькулятор" in labels, labels
+    e = CA.report("25 коробок рубашек\n10 коробок 7.62\nпривезти бматы на базу")
+    assert "2 800 бматов" in e.description and "не посчитано строк: 1" in e.description, e.description
+    CA._save(CA.PRICES_FILE, {"shirts": {"b": 100}})
+    assert "3 300 бматов" in CA.report("25 рубашек, 10 ящиков 7.62").description
+    assert not P.db.open_orders()  # заказ не создаётся
+    assert len(CA.CalcModal().items.placeholder) <= 100
+
+
 @check("Заказ: отказ последнего исполнителя → «Ждёт выполнения»")
 async def t_orders_wait():
     async def noop(*a, **k):

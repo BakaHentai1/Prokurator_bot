@@ -1170,6 +1170,14 @@ class PrefecturePanel(discord.ui.View):
         await interaction.response.send_modal(OrdersResetModal())
 
 
+    async def calculator(self, interaction: discord.Interaction) -> None:
+        """«🧮 Калькулятор» — посчитать сырьё, заказ не создаётся."""
+        if not is_worker(interaction.user):
+            await no_rights(interaction)
+            return
+        from cogs.calc import CalcModal
+        await interaction.response.send_modal(CalcModal())
+
     @discord.ui.button(label="Новый заказ", emoji="➕", style=discord.ButtonStyle.success, custom_id="pref:new")
     async def new(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not is_worker(interaction.user):
