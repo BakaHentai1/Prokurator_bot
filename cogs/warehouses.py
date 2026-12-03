@@ -332,6 +332,32 @@ def officer_mentions(guild: Optional[discord.Guild]) -> str:
     return " ".join(f"<@&{i}>" for i in sorted(ids))
 
 
+async def open_thread_writing(client: discord.Client) -> None:
+    """Права Discord: в ветках складов Фабрумы и выше (в офицерском канале — Центурионы и выше)
+    могут писать и прикладывать файлы. Права самого канала не трогаем."""
+    guild = client.get_guild(config.GUILD_ID)
+    if guild is None:
+        return
+    ranks = [config.FABRUM_ROLE_ID, config.CENTURION_ROLE_ID, config.LEGATE_ROLE_ID, config.CONSUL_ROLE_ID,
+             config.SENATE_ROLE_ID, config.PRINCEPS_ROLE_ID]
+    plan = [(config.SECRETARIUM_CHANNEL_ID, ranks), (config.OFFICER_WAREHOUSE_CHANNEL_ID, ranks[1:])]
+    for cid, role_ids in plan:
+        channel = guild.get_channel(cid or 0)
+        if channel is None:
+            continue
+        for rid in role_ids:
+            role = guild.get_role(rid or 0)
+            if role is None:
+                continue
+            ow = channel.overwrites_for(role)
+            ow.update(send_messages_in_threads=True, attach_files=True, embed_links=True, read_message_history=True)
+            try:
+                await channel.set_permissions(role, overwrite=ow, reason="Ветки складов: пишут Фабрумы и выше")
+            except discord.HTTPException as e:
+                log.warning("Права веток складов (%s, %s): %s", channel, role, e)
+            await asyncio.sleep(0.5)
+
+
 async def change_category(client: discord.Client, wid: int, old: str) -> Optional[str]:
     """Сменилась категория. Офицерский → общий: ветка та же, Фабрумов зовут пингом.
     Любая другая смена — ветка пересоздаётся с нужным составом (никого не кикаем по одному)."""
@@ -2000,7 +2026,7 @@ class Warehouses(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        """В ветке склада: скриншоты могут кидать Фабрумы и выше, текст — только Консулы, Принцепс и админы."""
+        """В ветке склада пишут и кидают скриншоты Фабрумы и выше; остальным — нельзя."""
         if message.author.bot or message.guild is None:
             return
         if not isinstance(message.channel, discord.Thread):
@@ -2014,17 +2040,13 @@ class Warehouses(commands.Cog):
         if not row:
             return
         member = message.author
-        if is_high(member):
-            return
-        has_image = any((a.content_type or "").startswith("image/") for a in message.attachments)
-        if has_image and is_fabrum_plus(member):
+        if is_fabrum_plus(member):
             return
         try:
             await message.delete()
             from cogs.janitor import later
             later(await message.channel.send(
-                f"{member.mention} в ветке склада можно только присылать скриншоты"
-                + ("" if is_fabrum_plus(member) else " (Фабрум и выше)") + ".",
+                f"{member.mention} в ветке склада пишут Фабрумы и выше.",
                 allowed_mentions=discord.AllowedMentions(users=True)), 30)
         except discord.HTTPException:
             pass
@@ -2059,6 +2081,9 @@ class Warehouses(commands.Cog):
                             pass
                         await asyncio.sleep(0.7)
                     db.update(wh["id"], touch=False, message_id=None)
+        if not _meta_get("perm_threads_write_v1"):  # Фабрумы и выше пишут и кидают скрины в ветках складов
+            await open_thread_writing(self.bot)
+            _meta_set("perm_threads_write_v1", "1")
         # недоделанные после перезапуска добавления людей в ветки — повторить
         db.conn.execute("DELETE FROM meta WHERE key LIKE 'wh_joined:%' AND value LIKE '%:busy'")
         db.conn.commit()
