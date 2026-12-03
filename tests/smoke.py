@@ -215,6 +215,20 @@ async def t_order_edit():
     assert "Ушедший" in await P.person(cl, guild, 5) and "покинул" in await P.person(cl, guild, 5)
 
 
+@check("Калькулятор: сырьё в карточке заказа, выключение")
+async def t_calc():
+    import cogs.calc as CA
+    oid = new_order()
+    P.db.set(oid, items="25 коробок рубашек\n10 коробок 7.62\nпривезти бматы на базу")
+    text = P.order_embed(P.db.get(oid)).description
+    assert "2 800 бматов" in text and "не посчитано строк: 1" in text, text
+    CA._save(CA.STATE_FILE, {"on": False})
+    assert "Сырьё" not in P.order_embed(P.db.get(oid)).description
+    CA._save(CA.STATE_FILE, {"on": True})
+    CA._save(CA.PRICES_FILE, {"shirts": {"b": 100}})
+    assert "3 300 бматов" in P.order_embed(P.db.get(oid)).description
+
+
 @check("Заказ: отказ последнего исполнителя → «Ждёт выполнения»")
 async def t_orders_wait():
     async def noop(*a, **k):
