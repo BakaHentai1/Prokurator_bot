@@ -422,9 +422,11 @@ def fmt(sums: dict[str, int], factor: float = 1.0) -> str:
     return " · ".join(parts) or "—"
 
 
-def report(text: str) -> discord.Embed:
-    """Ответ калькулятора: по позициям, итог завода и MPF, рейсы, вся цепочка до сырья."""
-    found, unknown = parse(text)
+def report(text: str, extra: Optional[list[tuple[str, int]]] = None) -> discord.Embed:
+    """Ответ калькулятора: по позициям, итог завода и MPF, рейсы, вся цепочка до сырья.
+    extra — позиции, выбранные из списка: [(ключ, количество)]."""
+    found, unknown = parse(text) if text.strip() else ([], 0)
+    found = list(extra or []) + found
     if not found:
         return discord.Embed(title="🧮 Калькулятор", color=discord.Color.orange(),
                              description="Не распознал ни одной позиции.\nПример: `25 рубашек, 10 ящиков 7.62, "
@@ -486,12 +488,57 @@ def report(text: str) -> discord.Embed:
     return e
 
 
+QUICK_SUPPLY = ["762", "792", "9mm", "127", "145", "20mm", "30mm", "40mm", "68mm", "120mm", "150mm", "250mm",
+                "mortar", "rpg", "aprpg", "mammon", "tremola", "shirts", "bandage", "plasma", "trauma", "msupp",
+                "gasmask", "filter", "smoke"]
+QUICK_OTHER = ["v:hatchet", "v:falchion", "v:scorpion", "v:xiphos", "v:actaeon", "v:hauler", "m:lance36", "m:hasta",
+               "m:sarissa", "m:ares", "m:conqueror", "m:trident", "m:titan", "v:charon", "m:cmats", "m:pcmats",
+               "m:scmats", "m:concrete", "m:am3", "m:am4", "m:am5", "m:coke", "m:petrol", "m:bmats", "m:rmats"]
+
+
+def _quick_label(key: str) -> str:
+    if key.startswith("v:"):
+        return VEHICLES[key[2:]][0]
+    if key.startswith("m:"):
+        name = MATS[key[2:]][0].lstrip("⚓🛡️ ")
+        return name + (" (л)" if key[2:] in LIQUID else "")
+    return DEFAULT[key][0] + " (ящ.)"
+
+
+def _count(text: str) -> int:
+    t = THOUSANDS.sub(lambda m: str(round(float(m.group(1).replace(",", ".")) * 1000)), text.casefold())
+    m = re.search(r"\d+", t)
+    return max(1, min(int(m.group(0)), 999999)) if m else 1
+
+
 class CalcModal(discord.ui.Modal, title="🧮 Калькулятор"):
-    items = discord.ui.TextInput(label="Что посчитать", style=discord.TextStyle.paragraph, max_length=1000,
-                                 placeholder="25 рубашек\n10 ящиков 7.62\n2 хатчета\n5 мешков бетона, 3 AM IV, 500 л бензина")
+    """Выбрать из списка (и сколько) и/или вписать свой список — всё складывается."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.supply = discord.ui.Select(placeholder="Снабжение…", required=False, options=[
+            discord.SelectOption(label=_quick_label(k)[:100], value=k) for k in QUICK_SUPPLY if k in DEFAULT])
+        self.add_item(discord.ui.Label(text="Снабжение — из списка", component=self.supply))
+        self.supply_n = discord.ui.TextInput(label="Сколько ящиков", required=False, max_length=7, placeholder="10")
+        self.add_item(self.supply_n)
+        self.other = discord.ui.Select(placeholder="Техника, корабли, материалы…", required=False, options=[
+            discord.SelectOption(label=_quick_label(k)[:100], value=k) for k in QUICK_OTHER])
+        self.add_item(discord.ui.Label(text="Техника и материалы — из списка", component=self.other))
+        self.other_n = discord.ui.TextInput(label="Сколько штук (жидкости — литров)", required=False, max_length=7,
+                                            placeholder="1")
+        self.add_item(self.other_n)
+        self.items = discord.ui.TextInput(label="…или впишите список", style=discord.TextStyle.paragraph,
+                                          max_length=1000, required=False,
+                                          placeholder="25 рубашек\n10 ящиков 7.62\n2 хатчета, 5 мешков бетона, 3 AM IV")
+        self.add_item(self.items)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_message(embed=report(self.items.value), ephemeral=True, delete_after=600)
+        extra = []
+        if self.supply.values:
+            extra.append((self.supply.values[0], _count(self.supply_n.value or "1")))
+        if self.other.values:
+            extra.append((self.other.values[0], _count(self.other_n.value or "1")))
+        await interaction.response.send_message(embed=report(self.items.value, extra), ephemeral=True, delete_after=600)
 
 
 def is_princeps(member) -> bool:

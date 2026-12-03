@@ -254,6 +254,10 @@ async def t_calc():
     assert "3 300 бматов" in CA.report("25 рубашек, 10 ящиков 7.62").description
     assert not P.db.open_orders()  # заказ не создаётся
     assert len(CA.CalcModal().items.placeholder) <= 100
+    cm = CA.CalcModal()
+    assert len(cm.supply.options) == 25 and len(cm.other.options) == 25
+    d = CA.report("2 хатчета", [("762", 10), ("m:concrete", 5)]).description
+    assert "7.62мм — 10 ящ." in d and "Бетон" in d and "Hatchet" in d, d
     v = CA.report("2 хатчета, фальшион").description
     assert "230 рматов" in v and "135 рматов" in v and "ящиками по 3" in v, v
     a = CA.report("10 ам1, 2 am5").description
