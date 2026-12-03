@@ -5,6 +5,7 @@
 """
 import json
 import logging
+import functools
 import re
 from typing import Optional
 
@@ -361,6 +362,12 @@ def prices() -> dict[str, tuple]:
     return result
 
 
+@functools.lru_cache(maxsize=None)
+def _rx(pattern: str) -> re.Pattern:
+    """Названия (~700 шаблонов) компилируются один раз — встроенный кэш re их не вмещает."""
+    return re.compile(pattern)
+
+
 def parse(text: str) -> tuple[list[tuple[str, int]], int]:
     """«25 коробок рубашек, 10 коробок 7.62» → [("shirts", 25), ("762", 10)], нераспознанных строк."""
     table = prices()
@@ -383,7 +390,7 @@ def parse(text: str) -> tuple[list[tuple[str, int]], int]:
         for key, aliases in [(k, v[3]) for k, v in table.items()] + [("v:" + k, v[2]) for k, v in VEHICLES.items()] \
                 + [("m:" + k, v[6]) for k, v in MATS.items()]:
             for a in aliases:
-                m = re.search(a, chunk)
+                m = _rx(a).search(chunk)
                 if m and (hit is None or len(m.group(0)) > len(hit[1].group(0))):
                     hit = (key, m)
         if hit is None:
