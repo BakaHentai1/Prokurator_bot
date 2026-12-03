@@ -227,6 +227,8 @@ def destination_text(o: dict) -> str:
         try:
             from cogs import warehouses
             wh = warehouses.db.get(o["warehouse_id"]) if warehouses.db else None
+            if wh is None or wh["status"] == "closed":
+                return f"{text} *(склад удалён)*"
             if wh:
                 link = warehouses.jump_url(wh)
                 place = f"№{wh['id']} · {wh['name']} — {wh['region']}" + (f" / {wh['coords']}" if wh["coords"] else "")
@@ -291,12 +293,13 @@ class OrderButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ord:(?P<
 
 
 def order_view(o: dict) -> Optional[discord.ui.View]:
-    """Приступить · Отчитаться · Закрыть заказ."""
+    """Приступить · Отчитаться · Изменить · Закрыть заказ."""
     if o["status"] not in OPEN:
         return None
     view = discord.ui.View(timeout=None)
     view.add_item(OrderButton(o["id"], "start", "Приступить", "🛠️", discord.ButtonStyle.success, 0))
     view.add_item(OrderButton(o["id"], "report", "Отчитаться", "📝", discord.ButtonStyle.primary, 0))
+    view.add_item(OrderButton(o["id"], "edit", "Изменить", "✏️", discord.ButtonStyle.secondary, 0))
     view.add_item(OrderButton(o["id"], "close", "Закрыть заказ", "🔒", discord.ButtonStyle.danger, 0))
     return view
 
@@ -319,6 +322,61 @@ class ReportView(discord.ui.View):
 
     async def chosen(self, interaction: discord.Interaction) -> None:
         await order_report(interaction, self.oid, interaction.data["values"][0])
+
+
+class EditOrderModal(discord.ui.Modal, title="Изменить заказ"):
+    def __init__(self, o: dict, member) -> None:
+        super().__init__()
+        self.oid = o["id"]
+        self.goal = discord.ui.TextInput(label="Цель", max_length=90, default=order_goal(o))
+        self.add_item(self.goal)
+        self.items = discord.ui.TextInput(label="Что нужно", style=discord.TextStyle.paragraph, max_length=1000,
+                                          default=o["items"][:1000])
+        self.add_item(self.items)
+        self.warehouse = None
+        options = warehouse_options(member, o["warehouse_id"])
+        if options:
+            self.warehouse = discord.ui.Select(placeholder="Без склада", options=options, required=False)
+            self.add_item(discord.ui.Label(text="Доставить на склад (необязательно)", component=self.warehouse))
+        self.priority = priority_select(o["priority"])
+        self.add_item(discord.ui.Label(text="Приоритет", component=self.priority))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        o = db.get(self.oid)
+        if o is None or o["status"] not in OPEN:
+            await interaction.response.send_message("Заказ уже закрыт.", ephemeral=True)
+            return
+        new = {"comment": self.goal.value.strip(), "items": self.items.value.strip(),
+               "priority": (self.priority.values or [o["priority"]])[0]}
+        if self.warehouse is not None:
+            wid = int(self.warehouse.values[0]) if self.warehouse.values else None
+            new["warehouse_id"] = wid
+            new["destination"] = ""
+            if wid:
+                from cogs import warehouses
+                w = warehouses.db.get(wid)
+                new["destination"] = f"№{w['id']} {w['name']}" if w else ""
+        names = {"comment": "цель", "items": "что нужно", "priority": "приоритет", "warehouse_id": "склад"}
+        changed = [names[k] for k in names if k in new and new[k] != o[k]]
+        if not changed:
+            await interaction.response.send_message("Ничего не изменилось.", ephemeral=True)
+            return
+        db.set(self.oid, **new)
+        db.log(self.oid, interaction.user.id, "edited")
+        await interaction.response.send_message("✏️ Заказ изменён.", ephemeral=True)
+        o = db.get(self.oid)
+        await refresh_order_card(interaction.client, o)
+        schedule_orders_list(interaction.client)
+        tid = order_thread_id(self.oid)
+        link = f"[{order_goal(o)}](https://discord.com/channels/{config.GUILD_ID}/{tid})" if tid else order_goal(o)
+        text = f"✏️ Заказ №{self.oid} **{link}** изменён ({', '.join(changed)}) · {interaction.user.mention}"
+        for where in (interaction.client.get_channel(prefecture_channel_id() or 0),
+                      interaction.client.get_channel(tid) if tid else None):
+            if where is not None:
+                try:
+                    await where.send(text, allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException:
+                    pass
 
 
 class CloseOrderModal(discord.ui.Modal, title="Закрыть заказ"):
@@ -348,6 +406,12 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
             await no_rights(interaction, "⛔ Закрыть заказ может только заказчик.")
             return
         await interaction.response.send_modal(CloseOrderModal(oid))
+        return
+    if act == "edit":
+        if user.id != o["author_id"] and not is_admin(user):
+            await no_rights(interaction, "⛔ Изменить заказ может только заказчик.")
+            return
+        await interaction.response.send_modal(EditOrderModal(o, user))
         return
     if not is_worker(user):
         await no_rights(interaction)
@@ -418,6 +482,19 @@ async def order_report(interaction: discord.Interaction, oid: int, choice: str) 
     schedule_orders_list(interaction.client)
 
 
+async def person(client: discord.Client, guild: Optional[discord.Guild], uid: int) -> str:
+    """Упоминание участника; если он ушёл с сервера — его имя с пометкой."""
+    if guild is not None and guild.get_member(uid) is not None:
+        return f"<@{uid}>"
+    user = client.get_user(uid)
+    if user is None:
+        try:
+            user = await client.fetch_user(uid)
+        except discord.HTTPException:
+            return f"<@{uid}>"
+    return f"{user.display_name} *(покинул сервер)*"
+
+
 async def finish_order(interaction: discord.Interaction, oid: int) -> None:
     """Заказчик закрыл заказ: итог в Префектуру, копия в Инвентариум, ветка удаляется."""
     o = db.get(oid)
@@ -436,8 +513,9 @@ async def finish_order(interaction: discord.Interaction, oid: int) -> None:
     channel = client.get_channel(prefecture_channel_id() or 0)
     if channel is not None:
         if done_by:
+            names = [await person(client, channel.guild, u) for u in done_by]
             text = (f"✅ Заказ №{oid} «{order_goal(o)}» выполнен · заказчик <@{o['author_id']}>\n"
-                    f"🏅 Исполнители: " + ", ".join(f"<@{u}>" for u in done_by))
+                    f"🏅 Исполнители: " + ", ".join(names))
         else:
             text = f"🔒 Заказ №{oid} «{order_goal(o)}» закрыт без выполнения · заказчик <@{o['author_id']}>"
         try:
@@ -574,6 +652,33 @@ def find_warehouse(text: str) -> Optional[int]:
         return None
 
 
+def warehouse_options(member, selected: Optional[int] = None) -> list[discord.SelectOption]:
+    options = []
+    try:
+        from cogs import warehouses
+        if warehouses.db is not None:
+            ws = [w for w in warehouses.db.all() if w["status"] != "closed" and w["category"] != "vehicle"
+                  and (member is None or warehouses.can_see(member, w))]
+            ws.sort(key=lambda w: (w["region"].casefold(), w["name"].casefold()))
+            for w in ws[:25]:
+                place = w["region"] + (f" / {w['coords']}" if w["coords"] else "")
+                cat = warehouses.CATEGORIES.get(w["category"], "")
+                icon, kind = (cat.split(" ", 1) + [""])[:2] if cat else ("📦", "")
+                options.append(discord.SelectOption(label=f"№{w['id']} {w['name']}"[:100], value=str(w["id"]),
+                                                    emoji=icon, description=f"{kind} · {place}"[:100],
+                                                    default=w["id"] == selected))
+    except Exception:
+        return []
+    return options
+
+
+def priority_select(current: str = "normal") -> discord.ui.Select:
+    return discord.ui.Select(options=[
+        discord.SelectOption(label=PRIORITIES[k].split(" ", 1)[1], emoji=PRIORITIES[k].split(" ", 1)[0], value=k,
+                             default=k == (current if current in FORM_PRIORITIES else "normal"))
+        for k in FORM_PRIORITIES])
+
+
 class OrderForm(discord.ui.Modal, title="Новый заказ"):
     """Цель · что нужно · склад (необязательно) · приоритет."""
 
@@ -588,28 +693,12 @@ class OrderForm(discord.ui.Modal, title="Новый заказ"):
                         "в Deadlands / Abandoned Ward (скриншот в чате ниже)")
         self.add_item(self.items)
         self.warehouse = None
-        options = []
-        try:
-            from cogs import warehouses
-            if warehouses.db is not None:
-                ws = [w for w in warehouses.db.all() if w["status"] != "closed" and w["category"] != "vehicle"
-                      and (member is None or warehouses.can_see(member, w))]
-                ws.sort(key=lambda w: (w["region"].casefold(), w["name"].casefold()))
-                for w in ws[:25]:
-                    place = w["region"] + (f" / {w['coords']}" if w["coords"] else "")
-                    cat = warehouses.CATEGORIES.get(w["category"], "")
-                    icon, kind = (cat.split(" ", 1) + [""])[:2] if cat else ("📦", "")
-                    options.append(discord.SelectOption(label=f"№{w['id']} {w['name']}"[:100], value=str(w["id"]),
-                                                        emoji=icon, description=f"{kind} · {place}"[:100]))
-        except Exception:
-            options = []
+        options = warehouse_options(member)
         if options:
             self.warehouse = discord.ui.Select(placeholder="Выбор существующего склада", options=options,
                                                required=False)
             self.add_item(discord.ui.Label(text="Доставить на склад (необязательно)", component=self.warehouse))
-        self.priority = discord.ui.Select(options=[
-            discord.SelectOption(label=PRIORITIES[k].split(" ", 1)[1], emoji=PRIORITIES[k].split(" ", 1)[0], value=k,
-                                 default=k == "normal") for k in FORM_PRIORITIES])
+        self.priority = priority_select()
         self.add_item(discord.ui.Label(text="Приоритет", component=self.priority))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:

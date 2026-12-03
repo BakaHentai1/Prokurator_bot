@@ -54,7 +54,8 @@ def fresh() -> None:
     for k in ("SECRETARIUM_CHANNEL_ID", "SENATE_CHANNEL_ID", "FABRUM_ROLE_ID", "LEGATE_ROLE_ID", "WARDEN_ROLE_ID",
               "MEMBER_ROLE_ID", "ALLY_ROLE_ID", "NEWCOMER_ROLE_ID", "PRINCEPS_ROLE_ID", "CONSUL_ROLE_ID"):
         setattr(config, k, 0)
-    F.Base.guild = types.SimpleNamespace(id=1, roles=[], default_role=types.SimpleNamespace(id=1))
+    F.Base.guild = types.SimpleNamespace(id=1, roles=[], default_role=types.SimpleNamespace(id=1),
+                                         get_member=lambda u: object())
 
 
 def check(name):
@@ -143,7 +144,7 @@ async def t_orders():
     cl = F.client()
     # карточка и кнопки
     labels = [c.item.label for c in P.order_view(P.db.get(oid)).children]
-    assert labels == ["Приступить", "Отчитаться", "Закрыть заказ"], labels
+    assert labels == ["Приступить", "Отчитаться", "Изменить", "Закрыть заказ"], labels
     assert "Нет исполнителей" in P.order_embed(P.db.get(oid)).description
     await P.on_order_button(inter(a, cl), oid, "start")
     await P.on_order_button(inter(b, cl), oid, "start")
@@ -183,6 +184,35 @@ async def t_orders():
     msg = [e for e in F.log if e[0] == "send" and e[1] == "префектура"][-1][2]
     assert "выполнен" in msg, msg
     assert P.db.delivered_count(2) == 1 and P.db.delivered_count(3) == 1
+
+
+@check("Заказ: изменить (только заказчик), склад удалён, ушедший исполнитель")
+async def t_order_edit():
+    async def noop(*a, **k):
+        pass
+    P.refresh_order_card = noop
+    P.schedule_orders_list = lambda *a: None
+    pref = Text("префектура")
+    F.chans[pref.id] = pref
+    P.db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('channel_id', ?)", (str(pref.id),))
+    P.db.conn.commit()
+    wid = new_wh("general", "Склад")
+    oid = new_order(author=1)
+    P.db.set(oid, comment="Опка", warehouse_id=wid, destination="№1 Склад")
+    m = P.EditOrderModal(P.db.get(oid), None)
+    m.goal._value = "Танковая опка"
+    m.items._value = "Танки"
+    m.priority._values = ["urgent"]
+    m.warehouse._values = [str(wid)]
+    await m.on_submit(inter(types.SimpleNamespace(id=1, mention="@z"), F.client()))
+    o = P.db.get(oid)
+    assert o["comment"] == "Танковая опка" and o["priority"] == "urgent"
+    assert any("изменён (цель, приоритет)" in e[2] for e in F.log if e[0] == "send"), F.log
+    W.db.conn.execute("DELETE FROM warehouses WHERE id = ?", (wid,))
+    assert "склад удалён" in P.destination_text(P.db.get(oid))
+    guild = types.SimpleNamespace(get_member=lambda u: None)
+    cl = types.SimpleNamespace(get_user=lambda u: types.SimpleNamespace(display_name="Ушедший"))
+    assert "Ушедший" in await P.person(cl, guild, 5) and "покинул" in await P.person(cl, guild, 5)
 
 
 @check("Заказ: отказ последнего исполнителя → «Ждёт выполнения»")
