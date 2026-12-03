@@ -50,7 +50,7 @@ RU_WEAPONS = [
     (r"гидр\w*", "hydra"), (r"аллигатор\w*|сач[еа]л\w*|сатчел\w*", "alligator charge"), (r"хавок\w*", "havoc"),
     (r"бомастон\w*", "bomastone"), (r"харп\w*|граната", "harpa"), (r"варси\w*", "varsi"),
     (r"противотанков\w*\s*мин\w*|пт\s*мин\w*|ат\s*мин\w*", "abisme at-99 mine"), (r"огнем[её]т\w*", "flame ammo"),
-    (r"торпед\w*", "moray torpedo"), (r"(?<![а-я])бт(?![а-я])", "75mm"),
+    (r"торпед\w*", "quillback torpedo"), (r"(?<![а-я])бт(?![а-я])", "75mm"),
 ]
 RU_TARGETS = [
     (r"угл\w*\s*бункер\w*|бункер\w*\s*угл\w*", "bunker corner"), (r"рамп\w*|пандус\w*", "bunker ramp"),
@@ -128,8 +128,71 @@ def _translate(q: str, table: list) -> str:
     return q
 
 
+# Названия из калькулятора материалов (cogs/calc.py, весь его сленг) → записи базы Aedile
+CALC_WEAPONS = {
+    "762": "7.62mm", "792": "7.92mm", "9mm": "9mm", "8mm": "8mm", "127": "12.7mm", "44": ".44", "buck": "Buckshot",
+    "145": "14.5mm", "20mm": "20mm", "30mm": "30mm", "40mm": "40mm", "68mm": "68mm", "120mm": "120mm",
+    "150mm": "150mm", "250mm": "250mm “Purity“ Shell", "fury": "250mm “Fury“ Shell", "mortar": "Mortar Shell",
+    "cremari": "Mortar Shell", "shrap": "Shrapnel Mortar Shell", "rpg": "RPG", "aprpg": "AP/RPG", "venom": "AP/RPG",
+    "bane": "AP/RPG", "arcrpg": "ARC/RPG", "mammon": "Mammon 91-b", "tremola": "Tremola Grenade GPb-1",
+    "ignifist": "Ignifist 30", "sticky": "Anti-Tank Sticky Bomb", "bomastone": "Bomastone Grenade",
+    "hydra": "Hydra’s Whisper", "havoc": "Havoc Charge Detonator", "detonator": "Havoc Charge Detonator",
+    "hullbreaker": "E681-B Hullbreaker Mine", "torpedo": "Quillback Torpedo", "shatter": "Shatter Missile",
+    "absol": "Absol Anti-Aircraft Rounds", "aa950": "Anti-Aircraft Shell", "volta": "Volta r.I Repeater ammo",
+    "fuscina": "Fuscina pi.I ammo", "pitchgun": "“The Pitch Gun” mc.V ammo", "catara": "Catara mo.II ammo",
+    "lamentum": "Lamentum mm.IV ammo", "typhon": "“Typhon” ra.XII ammo", "gast": "12.7mm",
+    "flamer": "Flame Backpack Ammo", "flamerammo": "Flame Backpack Ammo", "argenti": "7.62mm",
+}
+CALC_TARGETS_FIX = {"lance36": "Battle Tank Lance", "hasta": "Battle Tank Destoyer Hasta", "sarissa": "Lance-46 Sarissa",
+                    "ballista": 'HC-7 "Ballista"', "doru": "AB-11 “Doru” (MGAPC)", "rig": None, "palaemon": None,
+                    "trawler": None, "lampades": None}
+_calc_targets: Optional[dict] = None
+
+
+def _calc_maps() -> tuple[list, dict]:
+    """(шаблоны названий калькулятора, ключ калькулятора → запись Aedile)."""
+    global _calc_targets
+    from cogs import calc
+    if _calc_targets is None:
+        _calc_targets = {}
+        for k, v in list(calc.VEHICLES.items()) + [(k, v) for k, v in calc.MATS.items() if v[0][0] in "⚓🛡"]:
+            target = CALC_TARGETS_FIX.get(k, "") if k in CALC_TARGETS_FIX else _resolve(v[0].lstrip("⚓🛡️ "), "t")
+            if target in TARGETS:
+                _calc_targets["t:" + k] = target
+        for k, w in CALC_WEAPONS.items():
+            if w in WEAPONS:
+                _calc_targets["w:" + k] = w
+    pats = [("w:" + k, v[3]) for k, v in calc.DEFAULT.items()] + [("t:" + k, v[2]) for k, v in calc.VEHICLES.items()] \
+        + [("t:" + k, v[6]) for k, v in calc.MATS.items()]
+    return pats, _calc_targets
+
+
+def _from_calc(text: str, kind: str) -> Optional[str]:
+    from cogs.calc import _rx
+    pats, mapping = _calc_maps()
+    q = text.casefold()
+    best, size = None, 0
+    for key, aliases in pats:
+        if not key.startswith(kind + ":") or key not in mapping:
+            continue
+        for a in aliases:
+            m = _rx(a).search(q)
+            if m and len(m.group(0)) > size:
+                best, size = mapping[key], len(m.group(0))
+    return best
+
+
 def resolve(text: str, kind: str) -> Optional[str]:
     """Найти оружие (kind="w") или цель ("t") по тексту — по-русски, по-английски, со сленгом."""
+    q0 = norm(text)
+    if q0 and _translate(q0, RU_WEAPONS if kind == "w" else RU_TARGETS) == q0:
+        found = _from_calc(text, kind)  # сленг калькулятора, если своих русских слов не нашлось
+        if found:
+            return found
+    return _resolve(text, kind)
+
+
+def _resolve(text: str, kind: str) -> Optional[str]:
     index, ru = (W_INDEX, RU_WEAPONS) if kind == "w" else (T_INDEX, RU_TARGETS)
     q = _translate(norm(text), ru)
     if not q:
@@ -292,14 +355,14 @@ def parse_bunker(text: str) -> Optional[tuple[int, int, dict[str, int], Optional
 
 
 def answer(weapon_text: str, target_text: str) -> discord.Embed:
-    weapon = resolve(weapon_text, "w")
+    weapon = weapon_text if weapon_text in WEAPONS else resolve(weapon_text, "w")
     if weapon is None:
         return discord.Embed(color=discord.Color.orange(), description=(
             f"Не нашёл оружие «{weapon_text}».\nПримеры: 120мм, 150мм, пурити, фьюри, 68мм, рпг, сачел, миномёт, 40мм."))
     bunker = parse_bunker(target_text)
     if bunker:
         return bunker_embed(weapon, *bunker)
-    target = resolve(target_text, "t")
+    target = target_text if target_text in TARGETS else resolve(target_text, "t")
     if target is None:
         tips = [c.name for c in _choices(target_text[:4], "t")[:5]]
         return discord.Embed(color=discord.Color.orange(), description=(
@@ -308,19 +371,64 @@ def answer(weapon_text: str, target_text: str) -> discord.Embed:
     return kill_embed(weapon, target, tier_of(target_text))
 
 
+QUICK_WEAPONS = [  # (подпись, запись Aedile) — самое ходовое для выпадающего списка
+    ("120мм", "120mm"), ("150мм", "150mm"), ("300мм (Storm Cannon)", "300mm"), ("250мм Purity", "250mm “Purity“ Shell"),
+    ("250мм Fury", "250mm “Fury“ Shell"), ("Мина миномёта", "Mortar Shell"), ("68мм", "68mm"), ("40мм", "40mm"),
+    ("30мм", "30mm"), ("75мм (БТ)", "75mm"), ("94.5мм", "94.5mm"), ("РПГ", "RPG"), ("AP/RPG", "AP/RPG"),
+    ("ARC/RPG", "ARC/RPG"), ("Ignifist 30", "Ignifist 30"), ("Липкая бомба", "Anti-Tank Sticky Bomb"),
+    ("Тремола", "Tremola Grenade GPb-1"), ("Маммон", "Mammon 91-b"), ("Сачел (Alligator)", "Alligator Charge"),
+    ("Hydra's Whisper", "Hydra’s Whisper"), ("Havoc Charge", "Havoc Charge Detonator"), ("12.7мм", "12.7mm"),
+    ("14.5мм", "14.5mm"), ("20мм", "20mm"), ("ПТ-мина", "Abisme AT-99 Mine"),
+]
+QUICK_TARGETS = [
+    ("Траншея Т1", "Trench (T1)"), ("Траншея Т2", "Trench (T2)"), ("Траншея Т3", "Trench (T3)"),
+    ("Бункер Т1 (секция)", "Bunker Square (T1)"), ("Бункер Т2 (секция)", "Bunker Square (T2)"),
+    ("Бункер Т3 (секция)", "Bunker Square (T3)"), ("Бункер-база Т3", "Bunker Base (T3)"),
+    ("Стена Т2", "Wall (T2)"), ("Стена Т3", "Wall (T3)"), ("Ратуша (Т1–Т3)", "Town Base (Town Centre)"),
+    ("Сейфхаус", "Safe House"), ("Пулемётный гарнизон Т3", "Machine Gun Garrison (T3)"),
+    ("Гаубичный гарнизон Т3", "Artillery Garrison (T3)"), ("ПТ-гарнизон Т3", "AT Gun Garrison (T3)"),
+    ("Фабрика", "Factory"), ("Переработка", "Refinery"), ("Склад (Storage Depot)", "Storage Depot"),
+    ("Флуд (БТ В)", "Battle Tank Flood"), ("Предатор (СТ В)", "Cullen Predator Mk. III"),
+    ("Сильверхенд (МПТ В)", "Silverhand - Mk. IV (SvH)"), ("Аутло (крейсер В)", "Gallagher Outlaw Mk. II (Cruiser)"),
+    ("Девитт (ЛТ В)", "Devitt Mark III (LT)"), ("Вдова (ПТ-САУ В)", "Noble Widow MK. XIV (HTD)"),
+    ("О'Брайен (бронеавто В)", "O’Brien v.110 (AC)"), ("Ниска (полугусеничный В)", "Niska Mk. I Gun Motor Carriage (HT/MGHT)"),
+]
+
+
+def _quick(items: list, placeholder: str) -> discord.ui.Select:
+    return discord.ui.Select(placeholder=placeholder, required=False, options=[
+        discord.SelectOption(label=label, value=str(i)) for i, (label, key) in enumerate(items)][:25])
+
+
 class DamageModal(discord.ui.Modal, title="Калькулятор урона"):
+    """Выберите из списка или впишите своё (вписанное важнее)."""
+
     def __init__(self) -> None:
         super().__init__()
-        self.weapon = discord.ui.TextInput(label="Чем стреляем", max_length=60,
+        self.w_pick = _quick([x for x in QUICK_WEAPONS if x[1] in WEAPONS], "Выбрать оружие…")
+        self.add_item(discord.ui.Label(text="Чем стреляем — из списка", component=self.w_pick))
+        self.weapon = discord.ui.TextInput(label="…или впишите оружие", max_length=60, required=False,
                                            placeholder="150мм, пурити, 68мм, рпг, сачел, 40мм…")
         self.add_item(self.weapon)
-        self.target = discord.ui.TextInput(label="По чему", max_length=100,
-                                           placeholder="траншея т3 · флуд · таунхолл т3 · бункер т3 12 секций 2 пулемёта")
+        self.t_pick = _quick([x for x in QUICK_TARGETS if x[1] in TARGETS], "Выбрать цель…")
+        self.add_item(discord.ui.Label(text="По чему — из списка", component=self.t_pick))
+        self.target = discord.ui.TextInput(label="…или впишите цель", max_length=100, required=False,
+                                           placeholder="ратуша т3 · флуд · бункер т3 12 секций 2 пулемёта")
         self.add_item(self.target)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_message(embed=answer(self.weapon.value, self.target.value),
-                                                ephemeral=True, delete_after=600)
+        weapons = [x for x in QUICK_WEAPONS if x[1] in WEAPONS]
+        targets = [x for x in QUICK_TARGETS if x[1] in TARGETS]
+        w_text = self.weapon.value.strip() or (weapons[int(self.w_pick.values[0])][1] if self.w_pick.values else "")
+        t_text = self.target.value.strip() or (targets[int(self.t_pick.values[0])][1] if self.t_pick.values else "")
+        if not w_text or not t_text:
+            await interaction.response.send_message("Выберите или впишите и оружие, и цель.", ephemeral=True)
+            return
+        if w_text in WEAPONS and t_text in TARGETS:
+            embed = kill_embed(w_text, t_text)
+        else:
+            embed = answer(w_text, t_text)
+        await interaction.response.send_message(embed=embed, ephemeral=True, delete_after=600)
 
 
 def _choices(current: str, kind: str) -> list[app_commands.Choice]:

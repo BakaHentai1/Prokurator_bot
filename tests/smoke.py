@@ -681,6 +681,19 @@ async def t_damage():
     assert "Почти не берёт" in DM.answer("12.7", "флуд").description
     assert DM.resolve("ратуша", "t") == "Town Base (Town Centre)" and DM.resolve("угловой бункер т3", "t") == "Bunker Corner (T3)"
     assert "Т3:" in DM.answer("120 мм", "ратуша").description
+    assert DM.resolve("хаешки", "w") == "Mammon 91-b" and DM.resolve("жук", "t") == "HC-2 “Scorpion” (IST)"
+    m = DM.DamageModal()
+    m.w_pick._values = ["1"]   # 150мм из списка
+    m.t_pick._values = ["2"]   # траншея Т3 из списка
+    m.weapon._value, m.target._value = "", ""
+    seen = []
+    orig = DM.kill_embed
+    DM.kill_embed = lambda w, t, tier=None: seen.append((w, t)) or orig(w, t, tier)
+    try:
+        await m.on_submit(inter(types.SimpleNamespace(id=1, roles=[]), F.client()))
+    finally:
+        DM.kill_embed = orig
+    assert seen == [("150mm", "Trench (T3)")], seen
     labels = [getattr(c, "label", "") for c in C.prefecture_panel()().children]
     assert "Урон" in labels, labels
 
