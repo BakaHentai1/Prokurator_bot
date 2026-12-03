@@ -215,6 +215,19 @@ async def t_order_edit():
     assert "Ушедший" in await P.person(cl, guild, 5) and "покинул" in await P.person(cl, guild, 5)
 
 
+@check("Формы: подсказки и названия полей в пределах Discord")
+async def t_form_limits():
+    oid = new_order()
+    forms = [P.OrderForm(None), P.EditOrderModal(P.db.get(oid), None)]
+    for f in forms:
+        for item in f.children:
+            inner = getattr(item, "component", item)
+            ph = getattr(inner, "placeholder", None) or ""
+            assert len(ph) <= 100, (type(f).__name__, len(ph), ph)
+            label = getattr(item, "label", None) or getattr(item, "text", None) or ""
+            assert len(label) <= 45, (type(f).__name__, label)
+
+
 @check("Калькулятор: сырьё в карточке заказа, выключение")
 async def t_calc():
     import cogs.calc as CA

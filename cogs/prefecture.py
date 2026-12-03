@@ -696,8 +696,7 @@ class OrderForm(discord.ui.Modal, title="Новый заказ"):
         self.add_item(self.goal)
         self.items = discord.ui.TextInput(
             label="Что нужно", style=discord.TextStyle.paragraph, max_length=1000,
-            placeholder="Например:\n25 коробок рубашек\n10 коробок 7.62\nили: привезти бматы на бункерную базу "
-                        "в Deadlands / Abandoned Ward (скриншот в чате ниже)")
+            placeholder="25 коробок рубашек\n10 коробок 7.62\nили: привезти бматы на базу (скрин в чате)")
         self.add_item(self.items)
         self.warehouse = None
         options = warehouse_options(member)
