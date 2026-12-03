@@ -319,7 +319,7 @@ async def t_wh_officer():
     assert kinds[-1] == str(discord.ChannelType.private_thread), kinds
 
 
-@check("Склад: личный → офицерский зовёт офицеров")
+@check("Склад: смена категории пересоздаёт ветку и зовёт офицеров")
 async def t_wh_personal_to_officer():
     sec = Text("секретариум")
     F.chans[sec.id] = sec
@@ -332,9 +332,11 @@ async def t_wh_personal_to_officer():
     await W.publish_card(cl, wid)
     old_tid = W.thread_id(wid)
     W.db.update(wid, category="officer")
+    await W.delete_thread(cl, wid)
     await W.publish_card(cl, wid)
-    await W.category_access(cl, "personal", wid, old_tid)
-    assert any("стал офицерским" in str(e) and "52" in str(e) for e in F.log), F.log
+    assert W.thread_id(wid) != old_tid
+    assert any("Новый склад" in str(e) and "52" in str(e) for e in F.log), F.log
+    assert not any(e[0] == "remove_user" for e in F.log)
 
 
 @check("Склад: список по группам, срок перед владельцем")
