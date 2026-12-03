@@ -325,10 +325,9 @@ def allowed_categories(member: discord.abc.User, wh: Optional[dict] = None) -> l
 
 
 def officer_mentions(guild: Optional[discord.Guild]) -> str:
-    """Офицеры для пинга: офицерские роли + все роли с правом «Офицерские склады» (+ Префекты)."""
-    ids = set(thread_roles({"category": "officer"})) | set(db.permissions().get("officer", set()))
-    if guild is not None:
-        ids |= {r.id for r in guild.roles if "префект" in r.name.casefold()}
+    """Кого звать в офицерский склад: ровно те роли, что могут его видеть (право «Офицерские склады»)
+    + Принцепс и Консулы. Никого лишнего — пинг добавляет людей в закрытую ветку."""
+    ids = set(db.permissions().get("officer", set())) | {config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID}
     ids -= {0, None, config.FABRUM_ROLE_ID, getattr(getattr(guild, "default_role", None), "id", None)}
     return " ".join(f"<@&{i}>" for i in sorted(ids))
 

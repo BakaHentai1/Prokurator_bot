@@ -315,6 +315,99 @@ async def lock_tabularium(guild: discord.Guild) -> str:
     return f"📜 «{ch.name}»: видят все, писать могут только Принцепс и Сенаторы"
 
 
+def audit_report(guild: discord.Guild, client=None) -> list[str]:
+    """Сверка настроек Discord с тем, как работают кнопки и пинги бота."""
+    out: list[str] = []
+    R = lambda rid: guild.get_role(rid or 0)  # noqa: E731
+    ranks = [("Фабрум", R(config.FABRUM_ROLE_ID)), ("Центурион", R(config.CENTURION_ROLE_ID)),
+             ("Легат", R(config.LEGATE_ROLE_ID)), ("Консул", R(config.CONSUL_ROLE_ID)),
+             ("Сенатор", R(config.SENATE_ROLE_ID)), ("Принцепс", R(config.PRINCEPS_ROLE_ID))]
+    ranks = [(n, r) for n, r in ranks if r is not None]
+    pleb, member = R(config.NEWCOMER_ROLE_ID), R(config.MEMBER_ROLE_ID)
+
+    def sees(ch, role) -> bool:
+        return ch.permissions_for(role).view_channel
+
+    def expect(ch, label: str, must: list, must_not: list = ()):
+        if ch is None:
+            out.append(f"⚪ {label}: канал не найден")
+            return
+        bad = [n for n, r in must if not sees(ch, r)]
+        extra = [n for n, r in must_not if sees(ch, r)]
+        if bad:
+            out.append(f"⚠️ {label}: не видят — {', '.join(bad)}")
+        if extra:
+            out.append(f"⚠️ {label}: видят лишние — {', '.join(extra)}")
+        if not bad and not extra:
+            out.append(f"✅ {label}")
+
+    # Секретариум и Префектура: Фабрум и выше (их пингуют в ветки складов/панели)
+    expect(guild.get_channel(config.SECRETARIUM_CHANNEL_ID or 0), "Секретариум — Фабрум и выше", ranks,
+           [("Плебей", pleb)] if pleb else [])
+    try:
+        from cogs.prefecture import prefecture_channel_id
+        expect(guild.get_channel(prefecture_channel_id() or 0), "Префектура — Фабрум и выше", ranks,
+               [("Плебей", pleb)] if pleb else [])
+    except Exception:
+        pass
+    # Сенат: там Принципия — заявки принимают Легаты и выше
+    reviewers = [(n, r) for n, r in ranks if n in ("Легат", "Консул", "Сенатор", "Принцепс")]
+    expect(guild.get_channel(config.SENATE_CHANNEL_ID or 0), "Сенат (Принципия) — Легат и выше", reviewers)
+    # Форум: все, включая Плебеев (Регистратум)
+    try:
+        from cogs.forum import forum_channel
+        forum = forum_channel(client) if client else None
+        expect(forum, "Форум — видят все, включая Плебеев",
+               [("@everyone", guild.default_role)] + ([("Плебей", pleb)] if pleb else []))
+    except Exception:
+        pass
+    # Табуларий: видят все, пишут только Принцепс и Сенат
+    tab = next((c for c in guild.text_channels if "табулар" in c.name.casefold()), None)
+    if tab is not None:
+        writers = [n for n, r in ranks if tab.permissions_for(r).send_messages and n not in ("Принцепс", "Сенатор")]
+        if member and tab.permissions_for(member).send_messages:
+            writers.append("Легионер")
+        out.append("✅ Табуларий: пишут только Принцепс и Сенат" if not writers
+                   else f"⚠️ Табуларий: могут писать — {', '.join(writers)}")
+    # Система: только Принцепс и Сенат
+    cat = system_category(guild)
+    if cat is not None:
+        others = [n for n, r in ranks if n not in ("Принцепс", "Сенатор") and sees(cat, r)]
+        pat = _by_name(guild, "патриц")
+        if pat is not None and sees(cat, pat):
+            others.append("Патриций")
+        out.append("✅ Система: только Принцепс и Сенат" if not others
+                   else f"⚠️ Система: видят — {', '.join(others)}")
+    # Голосовые: Плебеям — только Трибуна
+    if pleb is not None:
+        leak = [c.name for c in guild.voice_channels if "трибун" not in c.name.casefold() and sees(c, pleb)]
+        out.append("✅ Голосовые: Плебеям — только Трибуна" if not leak
+                   else f"⚠️ Плебеи видят голосовые: {', '.join(leak[:5])}")
+    # Права и место бота
+    me = guild.me
+    need = {"manage_roles": "Управлять ролями", "manage_channels": "Управлять каналами",
+            "manage_threads": "Управлять ветками", "manage_messages": "Управлять сообщениями",
+            "create_private_threads": "Создавать закрытые ветки"}
+    missing = [t for k, t in need.items() if not getattr(me.guild_permissions, k)]
+    out.append("✅ У бота есть все нужные права" if not missing else f"⚠️ Боту не хватает: {', '.join(missing)}")
+    if not me.guild_permissions.administrator:
+        out.append("⚠️ У бота нет «Администратора» — не сможет выдать Сенаторам полный доступ через /права_ролей")
+    managed = [("Плебей", pleb), ("Легионер", member), ("Союзник", R(config.ALLY_ROLE_ID)),
+               ("Варден", R(config.WARDEN_ROLE_ID))] + [(n, r) for n, r in ranks if n != "Принцепс"]
+    above = [n for n, r in managed if r is not None and r >= me.top_role]
+    out.append("✅ Роль бота выше выдаваемых ролей" if not above
+               else f"⚠️ Роль бота ниже: {', '.join(above)} — поднимите «Прокуратор» в списке ролей")
+    # Права Секретариума: кто видит офицерские склады
+    try:
+        from cogs import warehouses
+        off = warehouses.db.permissions().get("officer", set())
+        names = [r.name for r in guild.roles if r.id in off]
+        out.append(f"ℹ️ Офицерские склады видят: {', '.join(names) or 'только Принцепс и Консулы'}")
+    except Exception:
+        pass
+    return out
+
+
 class RolesSetup(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -349,6 +442,17 @@ class RolesSetup(commands.Cog):
         if result.startswith("🔒"):
             BACKUP.write_text(json.dumps(backup), encoding="utf-8")
             flag.write_text("1")
+
+    @app_commands.command(name="проверка_прав", description="Сверить права ролей и каналов с работой бота")
+    @app_commands.default_permissions(administrator=True)
+    async def audit(self, interaction: discord.Interaction) -> None:
+        if not _can_press(interaction.user):
+            await interaction.response.send_message("Только Принцепс.", ephemeral=True)
+            return
+        lines = audit_report(interaction.guild, interaction.client)
+        await interaction.response.send_message(
+            embed=discord.Embed(title="🔍 Проверка прав", description="\n".join(lines)[:4000],
+                                color=discord.Color.gold()), ephemeral=True)
 
     @app_commands.command(name="права_ролей", description="Раздать права ролям по уставу Легиона (с откатом)")
     @app_commands.default_permissions(administrator=True)
