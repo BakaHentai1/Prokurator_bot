@@ -151,11 +151,18 @@ async def t_orders():
     assert P.db.get(oid)["status"] == "work" and P.db.takers(oid) == [2, 3]
     i = inter(a, cl)
     await P.on_order_button(i, oid, "report")
-    assert isinstance(i.response.sent[0][0] == "send" and i.response.sent[0], tuple)
-    await P.order_report(inter(a, cl), oid, "partial")
+    assert any(isinstance(x, P.ReportModal) for e in i.response.sent for x in e), i.response.sent
+    thr = F.Thread("заказ", Text("префектура"))
+    F.chans[thr.id] = thr
+    P.db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_thread:{oid}", str(thr.id)))
+    P.db.conn.commit()
+    await P.order_report(inter(a, cl), oid, "partial", "20 ящиков рубашек")
     assert P.db.get(oid)["status"] == "partial" and P.db.takers(oid) == [3]
+    assert any(e[0] == "pin" for e in F.log) and any("> 20 ящиков рубашек" in str(e) for e in F.log), F.log
     await P.order_report(inter(b, cl), oid, "refuse")
     assert P.db.takers(oid) == [] and P.db.get(oid)["status"] == "partial"
+    P.db.set(oid, priority="urgent")
+    assert "Приоритет" not in P.order_embed(P.db.get(oid)).description
     await P.order_report(inter(b, cl), oid, "done")
     assert P.db.get(oid)["status"] == "done" and P.db.contributors(oid) == [2, 3]
     # закрыть: чужой — нельзя

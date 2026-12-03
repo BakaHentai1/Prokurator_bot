@@ -248,8 +248,9 @@ def order_embed(o: dict) -> discord.Embed:
     """Карточка заказа: приоритет, цель, что нужно, склад, статус, исполнители."""
     label, color = STATUSES.get(o["status"], (o["status"], discord.Color.dark_grey()))
     takers = db.takers(o["id"])
-    lines = [f"⚡ **Приоритет:** {PRIORITIES.get(o['priority'], o['priority'])}",
-             f"🎯 **Цель:** {order_goal(o)}",
+    lines = [] if o["priority"] == "urgent" else [  # срочный и так подписан сверху «🔴 Срочный заказ»
+        f"⚡ **Приоритет:** {PRIORITIES.get(o['priority'], o['priority'])}"]
+    lines += [f"🎯 **Цель:** {order_goal(o)}",
              f"📦 **Что нужно:** {o['items'][:1000]}"]
     if o["warehouse_id"]:
         lines.append(f"📍 **Доставить на склад:** {destination_text(o)}")
@@ -304,24 +305,28 @@ def order_view(o: dict) -> Optional[discord.ui.View]:
     return view
 
 
-REPORTS = {"refuse": ("Отказаться от выполнения", "↩️"),
-           "partial": ("Частично выполнен", "🧩"),
-           "done": ("Выполнен", "✅")}
+REPORTS = {"partial": ("Частично выполнен", "🧩"),
+           "done": ("Выполнен", "✅"),
+           "refuse": ("Отказаться от выполнения", "↩️")}
 
 
-class ReportView(discord.ui.View):
-    """Личное меню «Отчитаться»."""
+class ReportModal(discord.ui.Modal, title="Отчёт по заказу"):
+    """«Отчитаться»: статус + что именно сделано (комментарий закрепляется в ветке заказа)."""
 
     def __init__(self, oid: int) -> None:
-        super().__init__(timeout=300)
+        super().__init__()
         self.oid = oid
-        select = discord.ui.Select(placeholder="Выберите отчёт", options=[
-            discord.SelectOption(label=label, value=key, emoji=emoji) for key, (label, emoji) in REPORTS.items()])
-        select.callback = self.chosen
-        self.add_item(select)
+        self.status = discord.ui.Select(options=[
+            discord.SelectOption(label=label, value=key, emoji=emoji, default=key == "partial")
+            for key, (label, emoji) in REPORTS.items()])
+        self.add_item(discord.ui.Label(text="Статус", component=self.status))
+        self.comment = discord.ui.TextInput(label="Что выполнено", style=discord.TextStyle.paragraph,
+                                            max_length=1000, required=False,
+                                            placeholder="Например: 20 ящиков рубашек отвёз на склад №3")
+        self.add_item(self.comment)
 
-    async def chosen(self, interaction: discord.Interaction) -> None:
-        await order_report(interaction, self.oid, interaction.data["values"][0])
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await order_report(interaction, self.oid, (self.status.values or ["partial"])[0], self.comment.value.strip())
 
 
 class EditOrderModal(discord.ui.Modal, title="Изменить заказ"):
@@ -417,7 +422,7 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
         await no_rights(interaction)
         return
     if act == "report":
-        await interaction.response.send_message(f"📝 Отчёт по заказу №{oid}:", view=ReportView(oid), ephemeral=True)
+        await interaction.response.send_modal(ReportModal(oid))
         return
     if act != "start":
         await interaction.response.send_message("Карточка устарела — обновится сама после перезапуска бота.",
@@ -436,20 +441,20 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
     schedule_orders_list(interaction.client)
 
 
-async def order_report(interaction: discord.Interaction, oid: int, choice: str) -> None:
+async def order_report(interaction: discord.Interaction, oid: int, choice: str, comment: str = "") -> None:
     o = db.get(oid)
     if o is None or o["status"] not in OPEN:
-        await interaction.response.edit_message(content="Заказ уже закрыт.", view=None)
+        await interaction.response.send_message("Заказ уже закрыт.", ephemeral=True)
         return
     user = interaction.user
-    takers = db.takers(oid)
     if choice == "refuse":
-        if user.id not in takers:
-            await interaction.response.edit_message(content="Вы не выполняете этот заказ.", view=None)
+        if user.id not in db.takers(oid):
+            await interaction.response.send_message("Вы не выполняете этот заказ.", ephemeral=True)
             return
         db.drop(oid, user.id)
         if not db.takers(oid) and o["status"] in ("work", "new", "taken", "production"):
-            db.set(oid, status="waiting")
+            # кто-то уже сделал часть — заказ остаётся «частично выполнен», а не «ждёт»
+            db.set(oid, status="partial" if db.contributors(oid) else "waiting")
         db.log(oid, user.id, "refused")
         text = "↩️ Вы отказались от выполнения."
     elif choice == "partial":
@@ -465,18 +470,21 @@ async def order_report(interaction: discord.Interaction, oid: int, choice: str) 
             await dm(interaction.client, o["author_id"],
                      f"✅ Ваш заказ №{oid} «{order_goal(o)}» выполнен ({user.display_name}). "
                      f"Проверьте и закройте его. {order_link(o)}")
-    await interaction.response.edit_message(content=text, view=None)
+    await interaction.response.send_message(text, ephemeral=True)
     o = db.get(oid)
     await refresh_order_card(interaction.client, o)
-    tid = order_thread_id(oid)
-    thread = interaction.client.get_channel(tid) if tid else None
+    thread = await get_thread(interaction.client, order_thread_id(oid), unarchive=True)
     if thread is not None:
         note = {"refuse": f"↩️ {user.mention} отказался от выполнения.",
                 "partial": f"🧩 {user.mention}: заказ выполнен частично.",
                 "done": f"✅ {user.mention}: заказ выполнен. <@{o['author_id']}>, проверьте и закройте заказ."}[choice]
+        if comment:
+            note += "\n" + "\n".join(f"> {line}" for line in comment.splitlines())
         try:
-            await thread.send(note, allowed_mentions=discord.AllowedMentions(
+            msg = await thread.send(note[:2000], allowed_mentions=discord.AllowedMentions(
                 users=[discord.Object(o["author_id"])] if choice == "done" else False))
+            if comment and choice != "refuse":
+                await msg.pin(reason=f"Отчёт по заказу №{oid}")  # «закрепил» уборщик сотрёт через 5 с
         except discord.HTTPException:
             pass
     schedule_orders_list(interaction.client)
