@@ -315,9 +315,13 @@ async def lock_tabularium(guild: discord.Guild) -> str:
     return f"📜 «{ch.name}»: видят все, писать могут только Принцепс и Сенаторы"
 
 
+fixes: list = []  # (канал, роль) — кому открыть канал по кнопке «Исправить»
+
+
 def audit_report(guild: discord.Guild, client=None) -> list[str]:
     """Сверка настроек Discord с тем, как работают кнопки и пинги бота."""
     out: list[str] = []
+    fixes.clear()
     R = lambda rid: guild.get_role(rid or 0)  # noqa: E731
     ranks = [("Фабрум", R(config.FABRUM_ROLE_ID)), ("Центурион", R(config.CENTURION_ROLE_ID)),
              ("Легат", R(config.LEGATE_ROLE_ID)), ("Консул", R(config.CONSUL_ROLE_ID)),
@@ -333,6 +337,7 @@ def audit_report(guild: discord.Guild, client=None) -> list[str]:
             out.append(f"⚪ {label}: канал не найден")
             return
         bad = [n for n, r in must if not sees(ch, r)]
+        fixes.extend((ch, r) for n, r in must if not sees(ch, r) and r != guild.default_role)
         extra = [n for n, r in must_not if sees(ch, r)]
         if bad:
             out.append(f"⚠️ {label}: не видят — {', '.join(bad)}")
@@ -408,6 +413,31 @@ def audit_report(guild: discord.Guild, client=None) -> list[str]:
     return out
 
 
+class FixView(_Guarded):
+    """Открыть каналы ролям, которые должны их видеть (по результатам проверки)."""
+
+    def __init__(self, items: list) -> None:
+        super().__init__()
+        self.items = items
+
+    @discord.ui.button(label="Исправить доступ к каналам", emoji="🔧", style=discord.ButtonStyle.success)
+    async def fix(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.edit_message(content="⏳ Открываю каналы…", view=None)
+        done, failed = [], []
+        for ch, role in self.items:
+            ow = ch.overwrites_for(role)
+            ow.update(view_channel=True, read_message_history=True, send_messages=True)
+            try:
+                await ch.set_permissions(role, overwrite=ow, reason="Проверка прав: открыть канал")
+                done.append(f"{ch.mention} → {role.name}")
+            except discord.HTTPException:
+                failed.append(f"{ch.mention} → {role.name}")
+        text = ("✅ Открыто: " + ", ".join(done)) if done else ""
+        if failed:
+            text += ("\n" if text else "") + "⛔ Не удалось: " + ", ".join(failed)
+        await interaction.edit_original_response(content=text[:1900] or "Нечего исправлять.", embed=None)
+
+
 class RolesSetup(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -450,9 +480,10 @@ class RolesSetup(commands.Cog):
             await interaction.response.send_message("Только Принцепс.", ephemeral=True)
             return
         lines = audit_report(interaction.guild, interaction.client)
+        view = FixView(list(fixes)) if fixes else None
         await interaction.response.send_message(
             embed=discord.Embed(title="🔍 Проверка прав", description="\n".join(lines)[:4000],
-                                color=discord.Color.gold()), ephemeral=True)
+                                color=discord.Color.gold()), view=view, ephemeral=True)
 
     @app_commands.command(name="права_ролей", description="Раздать права ролям по уставу Легиона (с откатом)")
     @app_commands.default_permissions(administrator=True)
