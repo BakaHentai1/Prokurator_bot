@@ -251,13 +251,6 @@ def order_embed(o: dict) -> discord.Embed:
     lines = [f"⚡ **Приоритет:** {PRIORITIES.get(o['priority'], o['priority'])}",
              f"🎯 **Цель:** {order_goal(o)}",
              f"📦 **Что нужно:** {o['items'][:1000]}"]
-    try:  # калькулятор сырья (выключается: /калькулятор режим:выключить)
-        from cogs.calc import order_line
-        calc = order_line(o["items"])
-        if calc:
-            lines.append(calc)
-    except Exception:
-        log.exception("Калькулятор")
     if o["warehouse_id"]:
         lines.append(f"📍 **Доставить на склад:** {destination_text(o)}")
     elif o["destination"]:
