@@ -500,6 +500,61 @@ asyncio.run(main())
 """
 
 
+@check("Чистка неактивных: список, напомнить, разжаловать в плебеи")
+async def t_purge():
+    import time as _time
+    import cogs.purge as PU
+
+    class Ro:
+        def __init__(s, i, p):
+            s.id, s._p, s.managed, s.mention = i, p, False, f"<@&{i}>"
+
+        def is_default(s):
+            return s.id == 0
+
+        def __lt__(s, o):
+            return s._p < o._p
+    ev, leg, pleb, botr = Ro(0, 0), Ro(1, 2), Ro(7, 1), Ro(99, 10)
+    config.NEWCOMER_ROLE_ID = 7
+    got = {"add": [], "rm": [], "dm": []}
+    g = types.SimpleNamespace(get_role=lambda i: {7: pleb}.get(i), me=types.SimpleNamespace(top_role=botr), name="Легион")
+
+    class M:
+        id, mention, display_name, guild = 5, "@u", "u", g
+        roles = [ev, leg]
+        guild_permissions = types.SimpleNamespace(administrator=False)
+
+        async def remove_roles(s, *r, reason=None):
+            got["rm"].extend(r)
+
+        async def add_roles(s, r, reason=None):
+            got["add"].append(r)
+
+        async def send(s, text):
+            got["dm"].append(text)
+    m = M()
+    g.get_member = lambda u: m if u == 5 else None
+    old = _time.time() - 40 * 86400
+    PU.candidates = lambda guild: [(int(old), m)]
+    e, view = PU.list_message(g)
+    assert "@u" in e.description and "30+" in e.title and view is not None, e.description
+    pick = view.children[0]
+    assert [o.value for o in pick.item.options] == ["5"]
+    cl = F.client()
+    thread = Text("принципия")
+    i = inter(m, cl, channel=thread)
+    i.guild = g
+    await PU.remind(i, m)
+    assert got["dm"] and "5" in PU._state()["reminded"]
+    assert "📨" in PU.list_message(g)[0].description
+    await PU.demote(i, m)
+    assert got["rm"] == [leg] and got["add"] == [pleb], got
+    assert "5" not in PU._state().get("reminded", {})
+    assert any(x[0] == "send" and "разжалован" in x[2] for x in F.log), F.log
+    labels = [c.item.label for c in PU.card(m, 0)[1].children]
+    assert labels == ["Напомнить", "Разжаловать"], labels
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess

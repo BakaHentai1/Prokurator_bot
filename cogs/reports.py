@@ -87,13 +87,13 @@ def top_rank_id(member: discord.Member) -> Optional[int]:
 
 # ---------- кадровый отчёт ----------
 
-def inactive_members(guild: discord.Guild) -> list[tuple[int, discord.Member]]:
-    """(последняя активность или 0, участник) — неактивные дольше INACTIVE_DAYS, без тех, кто в брейкваре."""
+def inactive_members(guild: discord.Guild, days: int = INACTIVE_DAYS) -> list[tuple[int, discord.Member]]:
+    """(последняя активность или 0, участник) — неактивные дольше days, без тех, кто в брейкваре."""
     from cogs import profiles
     activity = last_activity()
     on_vacation = {v["user_id"] for v in profiles.db.vacations()} if profiles.db else set()
     since = profiles.db.tracking_since() if profiles.db else int(time.time())
-    border = time.time() - INACTIVE_DAYS * 86400
+    border = time.time() - days * 86400
     result = []
     for m in legion_members(guild):
         if m.id in on_vacation:
