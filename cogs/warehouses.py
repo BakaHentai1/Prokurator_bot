@@ -26,6 +26,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from cogs.util import drop_system_messages, get_thread as _get_thread, ping_briefly
 from cogs.janitor import edit_cached
 
 log = logging.getLogger("warehouses")
@@ -350,10 +351,7 @@ async def category_access(client: discord.Client, old: str, wid: int, old_tid: O
         if wh["category"] == "officer" and old != "officer" and thread.id == old_tid:  # ветка та же — позвать
             mentions = officer_mentions(thread.guild)
             if mentions:
-                ping = await thread.send(f"🎖️ Склад стал офицерским — {mentions}",
-                                         allowed_mentions=discord.AllowedMentions(roles=True))
-                from cogs.janitor import later
-                later(ping, 60)
+                await ping_briefly(thread, f"🎖️ Склад стал офицерским — {mentions}")
         elif wh["category"] == "personal" and old == "officer":
             for m in await thread.fetch_members():
                 if m.id not in (wh["owner_id"], client.user.id):
@@ -572,28 +570,6 @@ def thread_name(wh: dict) -> str:
     return f"{icon} {place} — {wh['name']}"[:100]
 
 
-async def _get_thread(client: discord.Client, tid: Optional[int]):
-    if not tid:
-        return None
-    thread = client.get_channel(tid)
-    if thread is None:
-        try:
-            thread = await client.fetch_channel(tid)
-        except discord.HTTPException:
-            return None
-    return thread
-
-
-async def _drop_system_message(channel) -> None:
-    """Убрать из канала служебное «бот начал ветку»."""
-    try:
-        async for m in channel.history(limit=5):
-            if m.type == discord.MessageType.thread_created and m.author.id == channel.guild.me.id:
-                await m.delete()
-    except (discord.HTTPException, AttributeError):
-        pass
-
-
 def thread_roles(wh: dict) -> set[int]:
     """Кого добавлять в ветку склада."""
     command = {config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID}
@@ -705,7 +681,7 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
                                                 type=discord.ChannelType.public_thread, reason=f"Склад №{wid}")
         _meta_set(f"wh_thread:{wid}", str(thread.id))
         if not private:
-            await _drop_system_message(target)
+            await drop_system_messages(target, client.user.id)
         await add_command(thread, wh)
         intro = f"<@{wh['owner_id']}>"
         roles_ping = False
@@ -731,13 +707,7 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
             from cogs.prefecture import fabrum_plus_mentions
             mentions = officer_mentions(target.guild) if wh["category"] == "officer" \
                 else fabrum_plus_mentions(target.guild)
-            try:
-                ping = await thread.send(f"📦 Новый склад! {mentions}",
-                                         allowed_mentions=discord.AllowedMentions(roles=True))
-                from cogs.janitor import later
-                later(ping, 60)
-            except discord.HTTPException:
-                pass
+            await ping_briefly(thread, f"📦 Новый склад! {mentions}")
         shot = screen_path(wid)
         if shot:
             await thread.send(file=discord.File(shot, filename=f"screen{shot.suffix}"))

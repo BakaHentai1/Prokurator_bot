@@ -326,6 +326,32 @@ async def t_hall():
     assert any(e[0] == "create_thread" and "Зал славы" in e[2] for e in F.log)
 
 
+@check("Префектура: ветка панели создаётся, списки в ней")
+async def t_panel_thread():
+    pref = Text("префектура")
+    F.chans[pref.id] = pref
+    P.db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('channel_id', ?)", (str(pref.id),))
+    P.db.conn.commit()
+    cl = F.client()
+    t = await P.ensure_panel_thread(cl, pref)
+    assert t is not None and await P.ensure_panel_thread(cl, pref) is t
+    assert await P.lists_target(cl) is t
+
+
+@check("Регистратум в Форуме и Принципия в Сенате")
+async def t_reg_threads():
+    forum, senate = Text("форум"), Text("сенат")
+    for c in (forum, senate):
+        F.chans[c.id] = c
+    config.SENATE_CHANNEL_ID = senate.id
+    g = types.SimpleNamespace(id=1, text_channels=[forum, senate])
+    cl = F.client(g)
+    r = await RG.registratum(cl)
+    p = await RG.principia(cl)
+    assert r.parent is forum and p.parent is senate
+    assert await RG.registratum(cl) is r
+
+
 @check("Правка без изменений не отправляется повторно")
 async def t_edit_cache():
     ch = Text("канал")

@@ -20,6 +20,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
+from cogs.util import drop_system_messages, get_thread, ping_briefly
 from cogs.janitor import edit_cached
 
 log = logging.getLogger("registration")
@@ -83,21 +84,7 @@ def _save_threads(data: dict) -> None:
 
 
 async def _get_thread(client: discord.Client, key: str):
-    tid = _threads().get(key)
-    if not tid:
-        return None
-    thread = client.get_channel(tid)
-    if thread is None:
-        try:
-            thread = await client.fetch_channel(tid)
-        except discord.HTTPException:
-            return None
-    if isinstance(thread, discord.Thread) and thread.archived:
-        try:
-            await thread.edit(archived=False)
-        except discord.HTTPException:
-            pass
-    return thread
+    return await get_thread(client, _threads().get(key), unarchive=True)
 
 
 def registratum_embed() -> discord.Embed:
@@ -141,13 +128,7 @@ async def registratum(client: discord.Client, create: bool = True):
     except discord.HTTPException:
         pass
     for where in (forum, thread):  # служебные «начал ветку» / «закрепил»
-        try:
-            async for m in where.history(limit=5):
-                if m.author.id == client.user.id and m.type in (discord.MessageType.thread_created,
-                                                                discord.MessageType.pins_add):
-                    await m.delete()
-        except discord.HTTPException:
-            pass
+        await drop_system_messages(where, client.user.id)
     data = _threads()
     data["registratum"] = thread.id
     _save_threads(data)
@@ -173,12 +154,7 @@ async def principia(client: discord.Client):
     except discord.HTTPException as e:
         log.error("Ветка Принципии не создана: %s", e)
         return client.get_channel(config.FORMS_CHANNEL_ID)
-    try:
-        async for m in senate.history(limit=5):
-            if m.author.id == client.user.id and m.type == discord.MessageType.thread_created:
-                await m.delete()
-    except discord.HTTPException:
-        pass
+    await drop_system_messages(senate, client.user.id)
     data = _threads()
     data["principia"] = thread.id
     _save_threads(data)
@@ -241,14 +217,8 @@ async def setup_registratum_extras(client: discord.Client, thread: discord.Threa
         except discord.HTTPException as e:
             log.warning("Кнопка новоприбывших: %s", e)
     if not data.get("reg_pinged") and reviewer_mentions():
-        try:
-            ping = await thread.send(f"🏛️ {reviewer_mentions()} — Регистратум: здесь встречают новичков.",
-                                     allowed_mentions=discord.AllowedMentions(roles=True))
-            from cogs.janitor import later
-            later(ping, 60)
+        if await ping_briefly(thread, f"🏛️ {reviewer_mentions()} — Регистратум: здесь встречают новичков."):
             data["reg_pinged"] = 1
-        except discord.HTTPException as e:
-            log.warning("Пинг в Регистратуме: %s", e)
     _save_threads(data)
 
 
@@ -322,9 +292,7 @@ async def ensure_forum_link(client: discord.Client, thread: discord.Thread) -> N
     try:
         msg = await forum.send(embed=embed, view=view)
         await msg.pin(reason="Ссылка на Регистратум")
-        async for m in forum.history(limit=5):
-            if m.author.id == client.user.id and m.type == discord.MessageType.pins_add:
-                await m.delete()
+        await drop_system_messages(forum, client.user.id)
     except discord.HTTPException as e:
         log.warning("Ссылка на Регистратум: %s", e)
         return

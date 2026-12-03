@@ -21,6 +21,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from cogs.util import drop_system_messages, get_thread, ping_briefly
 from cogs.janitor import edit_cached
 from cogs.consulate import has_any, is_admin, officer_roles
 
@@ -419,12 +420,7 @@ async def create_order_thread(client: discord.Client, o: dict, channel) -> None:
         return
     db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_thread:{o['id']}", str(thread.id)))
     db.conn.commit()
-    try:  # убрать из канала служебное «бот начал ветку»
-        async for m in channel.history(limit=5):
-            if m.type == discord.MessageType.thread_created and m.author.id == client.user.id:
-                await m.delete()
-    except discord.HTTPException:
-        pass
+    await drop_system_messages(channel, client.user.id)  # убрать «бот начал ветку»
     try:
         card = await thread.send(
             content=card_content(o),
@@ -740,13 +736,9 @@ def orders_embeds() -> list[discord.Embed]:
 
 async def lists_target(client: discord.Client):
     """Списки заказов и техники живут в ветке панели; нет ветки — в канале Префектуры."""
-    thread = await panel_thread(client)
+    row = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_thread'").fetchone()
+    thread = await get_thread(client, int(row[0]), unarchive=True) if row else None
     if thread is not None:
-        if getattr(thread, "archived", False):
-            try:
-                await thread.edit(archived=False)
-            except discord.HTTPException:
-                pass
         return thread
     cid = prefecture_channel_id()
     return client.get_channel(cid) if cid else None
@@ -1142,12 +1134,7 @@ def _is_pref_panel(m: discord.Message, bot_id: int) -> bool:
 
 
 async def _drop_pin_notices(where, bot_id: int) -> None:
-    try:
-        async for m in where.history(limit=10):
-            if m.type in (discord.MessageType.pins_add, discord.MessageType.thread_created) and m.author.id == bot_id:
-                await m.delete()
-    except (discord.HTTPException, AttributeError):
-        pass
+    await drop_system_messages(where, bot_id, limit=10)
 
 
 async def ping_panel_thread(client: discord.Client, thread: discord.Thread) -> None:
@@ -1155,15 +1142,9 @@ async def ping_panel_thread(client: discord.Client, thread: discord.Thread) -> N
     mentions = fabrum_plus_mentions(thread.guild)
     if not mentions:
         return
-    try:
-        msg = await thread.send(f"🏛️ {mentions} — здесь панель Префектуры: заказы и техника.",
-                                allowed_mentions=discord.AllowedMentions(roles=True))
-        from cogs.janitor import later
-        later(msg, 60)
+    if await ping_briefly(thread, f"🏛️ {mentions} — здесь панель Префектуры: заказы и техника."):
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_pinged', '1')")
         db.conn.commit()
-    except discord.HTTPException as e:
-        log.warning("Пинг в ветке панели: %s", e)
 
 
 def has_fabrum_plus(member: discord.Member) -> bool:
@@ -1176,13 +1157,7 @@ async def panel_thread(client: discord.Client) -> Optional[discord.Thread]:
     row = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_thread'").fetchone()
     if not row:
         return None
-    thread = client.get_channel(int(row[0]))
-    if thread is None:
-        try:
-            thread = await client.fetch_channel(int(row[0]))
-        except discord.HTTPException:
-            return None
-    return thread
+    return await get_thread(client, int(row[0]))
 
 
 async def ensure_panel_link(client: discord.Client, channel: discord.TextChannel, thread: discord.Thread) -> None:

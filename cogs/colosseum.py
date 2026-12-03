@@ -25,6 +25,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from cogs.util import drop_system_messages, get_thread
 from cogs.consulate import can_create, has_any, is_admin, legion_roles
 from cogs.colosseum_quiz import QUESTIONS
 
@@ -171,21 +172,8 @@ HALL_NAME = "🏆 Зал славы"
 
 async def hall_of_fame(client: discord.Client) -> Optional[discord.abc.Messageable]:
     """Постоянная ветка «Зал славы» в Колизее — сюда всплывают карточки всех боёв."""
-    tid = db.meta("hall_thread")
-    thread = None
-    if tid:
-        thread = client.get_channel(int(tid))
-        if thread is None:
-            try:
-                thread = await client.fetch_channel(int(tid))
-            except discord.HTTPException:
-                thread = None
+    thread = await get_thread(client, db.meta("hall_thread"), unarchive=True)
     if thread is not None:
-        if getattr(thread, "archived", False):
-            try:
-                await thread.edit(archived=False)
-            except discord.HTTPException:
-                pass
         return thread
     channel = colosseum_channel(client)
     if channel is None:
@@ -197,12 +185,7 @@ async def hall_of_fame(client: discord.Client) -> Optional[discord.abc.Messageab
     except discord.HTTPException as e:
         log.warning("Зал славы не создан: %s", e)
         return channel
-    try:
-        async for m in channel.history(limit=5):
-            if m.type == discord.MessageType.thread_created and m.author.id == client.user.id:
-                await m.delete()
-    except discord.HTTPException:
-        pass
+    await drop_system_messages(channel, client.user.id)
     db.set_meta("hall_thread", str(thread.id))
     return thread
 
@@ -770,12 +753,7 @@ class TournamentSetupView(discord.ui.View):
         try:  # у каждого турнира — своя ветка, в канале ничего не висит
             where = await channel.create_thread(name=f"🦁 {self.name}"[:90], auto_archive_duration=1440,
                                                 type=discord.ChannelType.public_thread, reason="Турнир")
-            try:
-                async for m in channel.history(limit=5):
-                    if m.type == discord.MessageType.thread_created and m.author.id == interaction.client.user.id:
-                        await m.delete()
-            except discord.HTTPException:
-                pass
+            await drop_system_messages(channel, interaction.client.user.id)
         except discord.HTTPException:
             where = channel
         tid = db.x("INSERT INTO tournaments (name, channel_id, starts_at, author_id) VALUES (?, ?, ?, ?)",
