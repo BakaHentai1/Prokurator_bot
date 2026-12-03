@@ -30,19 +30,27 @@ log = logging.getLogger("prefecture")
 DB_PATH: Path = config.DATA_DIR / "prefecture.db"
 
 STATUSES = {
-    "new": ("🆕 Новый заказ", discord.Color.blurple()),
-    "taken": ("🙋 Заказ принят", discord.Color.gold()),
-    "production": ("🏭 В производстве", discord.Color.orange()),
+    "new": ("🆕 Новый", discord.Color.blurple()),
+    "work": ("🛠️ В работе", discord.Color.orange()),
+    "waiting": ("⏳ Ждёт выполнения", discord.Color.gold()),
+    "partial": ("🧩 Частично выполнен", discord.Color.teal()),
+    "done": ("✅ Выполнен", discord.Color.green()),
+    # прежние этапы (старые заказы)
+    "taken": ("🛠️ В работе", discord.Color.orange()),
+    "production": ("🛠️ В работе", discord.Color.orange()),
     "shipped": ("🚚 Отправлен", discord.Color.teal()),
-    "delivered": ("✅ Выполнено", discord.Color.green()),
+    # закрытые
+    "delivered": ("✅ Закрыт — выполнен", discord.Color.green()),
     "cancelled": ("🔒 Закрыт", discord.Color.dark_grey()),
 }
 PRIORITIES = {
-    "urgent": "🔴 Срочно",
-    "normal": "🟡 Обычный",
-    "low": "🟢 Не горит",
+    "urgent": "🔴 Наивысший",
+    "high": "🟡 Высокий",
+    "normal": "🟢 Обычный",
+    "low": "🟢 Обычный",  # старые заказы
 }
-OPEN = ("new", "taken", "production", "shipped")
+FORM_PRIORITIES = ("normal", "high", "urgent")
+OPEN = ("new", "work", "waiting", "partial", "done", "taken", "production", "shipped")
 
 
 # ---------- база ----------
@@ -135,10 +143,23 @@ class DB:
             "deadline IS NULL, deadline, id", OPEN)]
 
 
+    def contributors(self, oid: int) -> list[int]:
+        """Кто отметил «Частично выполнен» или «Выполнен» (по порядку)."""
+        seen: list[int] = []
+        for r in self.conn.execute("SELECT user_id FROM order_log WHERE order_id = ? AND status IN ('partial', 'done') "
+                                   "ORDER BY ts", (oid,)):
+            if r["user_id"] not in seen:
+                seen.append(r["user_id"])
+        return seen
+
     def delivered_count(self, user_id: int, since: int = 0) -> int:
         return self.conn.execute(
-            "SELECT COUNT(*) FROM orders o JOIN order_takers t ON t.order_id = o.id "
-            "WHERE t.user_id = ? AND o.status = 'delivered' AND o.updated_at >= ?", (user_id, since)).fetchone()[0]
+            "SELECT COUNT(*) FROM orders o WHERE o.status = 'delivered' AND o.updated_at >= ? AND ("
+            " EXISTS (SELECT 1 FROM order_log l WHERE l.order_id = o.id AND l.user_id = ?"
+            "         AND l.status IN ('partial', 'done'))"
+            " OR (NOT EXISTS (SELECT 1 FROM order_log l WHERE l.order_id = o.id AND l.status IN ('partial', 'done'))"
+            "     AND EXISTS (SELECT 1 FROM order_takers t WHERE t.order_id = o.id AND t.user_id = ?)))",
+            (since, user_id, user_id)).fetchone()[0]
 
 
 db: Optional[DB] = None
@@ -180,9 +201,6 @@ def is_officer(member: discord.abc.User) -> bool:
     return is_admin(member) or has_any(member, officer_roles()) or is_prefect(member)
 
 
-def can_cancel(member: discord.abc.User, o: dict) -> bool:
-    return member.id == o["author_id"] or is_officer(member)
-
 
 async def no_rights(interaction: discord.Interaction, text: str = "⛔ Это доступно Фабрумам и офицерам.") -> None:
     if interaction.response.is_done():
@@ -219,61 +237,41 @@ def destination_text(o: dict) -> str:
 
 
 
+def order_goal(o: dict) -> str:
+    """Цель заказа (у старых заказов — первая строка «что нужно»)."""
+    return (o["comment"] or (o["items"].splitlines()[0] if o["items"] else "") or f"Заказ №{o['id']}")[:90]
+
+
 def order_embed(o: dict) -> discord.Embed:
-    """Карточка заказа: по строчке на поле."""
-    label, color = STATUSES[o["status"]]
-    if overdue(o):
-        color = discord.Color.red()
+    """Карточка заказа: приоритет, цель, что нужно, склад, статус, исполнители."""
+    label, color = STATUSES.get(o["status"], (o["status"], discord.Color.dark_grey()))
     takers = db.takers(o["id"])
-    lines = [f"📦 **Что:** {o['items'][:1000]}"]
-    if o["comment"]:  # цель заказа (поле «комментарий» в базе)
-        lines.append(f"🎯 **Цель:** {o['comment'][:300]}")
-    lines += [
-        f"📍 **Куда:** {destination_text(o)}",
-        f"⚡ **Приоритет:** {PRIORITIES[o['priority']]}",
-        f"🧾 **Заказчик:** <@{o['author_id']}>",
-        f"🙋 **Исполнители:** " + (" ".join(f"<@{u}>" for u in takers)[:600] if takers else "пока никто"),
-        f"📊 **Этап:** {label}",
-    ]
-    if o["deadline"]:
-        lines.append(f"🔴 **Просрочен:** <t:{o['deadline']}:R>" if overdue(o)
-                     else f"⏳ **Срок:** <t:{o['deadline']}:R>")
-    prio = PRIORITIES[o["priority"]].split()[0]
+    lines = [f"⚡ **Приоритет:** {PRIORITIES.get(o['priority'], o['priority'])}",
+             f"🎯 **Цель:** {order_goal(o)}",
+             f"📦 **Что нужно:** {o['items'][:1000]}"]
+    if o["warehouse_id"]:
+        lines.append(f"📍 **Доставить на склад:** {destination_text(o)}")
+    elif o["destination"]:
+        lines.append(f"📍 **Куда:** {o['destination'][:150]}")
+    lines += [f"📊 **Статус заказа:** {label}",
+              "🙋 **Текущие исполнители:** " + (" ".join(f"<@{u}>" for u in takers)[:600] if takers
+                                                 else "Нет исполнителей")]
+    done_by = db.contributors(o["id"])
+    if done_by:
+        lines.append("🏅 **Отчитались:** " + " ".join(f"<@{u}>" for u in done_by)[:600])
+    prio = PRIORITIES.get(o["priority"], "🟢").split()[0]
     return discord.Embed(title=f"{prio} Заказ №{o['id']}", description="\n".join(lines)[:4000], color=color)
 
 
 def order_thread_name(o: dict) -> str:
-    """«значок приоритета · куда — что»."""
-    prio = PRIORITIES[o["priority"]].split()[0]
-    first = o["items"].splitlines()[0] if o["items"] else ""
-    return f"{prio} {o['destination'] or '—'} — {first}"[:100]
-
-
-STAGE_CHOICES = ["taken", "production", "delivered"]
+    """Название ветки — из цели заказа."""
+    prio = PRIORITIES.get(o["priority"], "🟢").split()[0]
+    return f"{prio} {order_goal(o)}"[:100]
 
 
 def card_content(o: dict) -> str:
     head = "🔴 Срочный заказ" if o["priority"] == "urgent" else "📦 Заказ"
     return f"{head} · заказчик <@{o['author_id']}>"
-
-
-class OrderStage(discord.ui.DynamicItem[discord.ui.Select], template=r"ords:(?P<oid>[0-9]+)"):
-    """Всплывающее меню выбора этапа заказа."""
-
-    def __init__(self, oid: int, current: str = "new") -> None:
-        options = [discord.SelectOption(label=STATUSES[st][0], value=st, default=(st == current or
-                                                                               (current == "new" and st == "taken")))
-                   for st in STAGE_CHOICES]
-        super().__init__(discord.ui.Select(placeholder="📊 Этап заказа", options=options, row=1,
-                                           custom_id=f"ords:{oid}"))
-        self.oid = oid
-
-    @classmethod
-    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Select, match, /):
-        return cls(int(match["oid"]))
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        await on_order_button(interaction, self.oid, "to" + interaction.data["values"][0])
 
 
 class OrderButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ord:(?P<oid>[0-9]+):(?P<act>[a-z]+)"):
@@ -292,20 +290,49 @@ class OrderButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ord:(?P<
         await on_order_button(interaction, self.oid, self.act)
 
 
-FWD = {"new": "production", "taken": "production", "production": "delivered", "shipped": "delivered"}
-BACK = {"production": "taken", "shipped": "production"}
-
-
 def order_view(o: dict) -> Optional[discord.ui.View]:
-    """Принять · Отказаться · Закрыть заказ, ниже — меню этапа."""
+    """Приступить · Отчитаться · Закрыть заказ."""
     if o["status"] not in OPEN:
         return None
     view = discord.ui.View(timeout=None)
-    view.add_item(OrderButton(o["id"], "take", "Принять", "🙋", discord.ButtonStyle.success, 0))
-    view.add_item(OrderButton(o["id"], "drop", "Отказаться", "↩️", discord.ButtonStyle.secondary, 0))
-    view.add_item(OrderButton(o["id"], "cancel", "Закрыть заказ", "🔒", discord.ButtonStyle.danger, 0))
-    view.add_item(OrderStage(o["id"], o["status"]))
+    view.add_item(OrderButton(o["id"], "start", "Приступить", "🛠️", discord.ButtonStyle.success, 0))
+    view.add_item(OrderButton(o["id"], "report", "Отчитаться", "📝", discord.ButtonStyle.primary, 0))
+    view.add_item(OrderButton(o["id"], "close", "Закрыть заказ", "🔒", discord.ButtonStyle.danger, 0))
     return view
+
+
+REPORTS = {"refuse": ("Отказаться от выполнения", "↩️"),
+           "partial": ("Частично выполнен", "🧩"),
+           "done": ("Выполнен", "✅")}
+
+
+class ReportView(discord.ui.View):
+    """Личное меню «Отчитаться»."""
+
+    def __init__(self, oid: int) -> None:
+        super().__init__(timeout=300)
+        self.oid = oid
+        select = discord.ui.Select(placeholder="Выберите отчёт", options=[
+            discord.SelectOption(label=label, value=key, emoji=emoji) for key, (label, emoji) in REPORTS.items()])
+        select.callback = self.chosen
+        self.add_item(select)
+
+    async def chosen(self, interaction: discord.Interaction) -> None:
+        await order_report(interaction, self.oid, interaction.data["values"][0])
+
+
+class CloseOrderModal(discord.ui.Modal, title="Закрыть заказ"):
+    confirm = discord.ui.TextInput(label="Напишите ЗАКРЫТЬ", max_length=10, placeholder="ЗАКРЫТЬ")
+
+    def __init__(self, oid: int) -> None:
+        super().__init__()
+        self.oid = oid
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if self.confirm.value.strip().upper() != "ЗАКРЫТЬ":
+            await interaction.response.send_message("Не закрыто: нужно написать «ЗАКРЫТЬ».", ephemeral=True)
+            return
+        await finish_order(interaction, self.oid)
 
 
 async def on_order_button(interaction: discord.Interaction, oid: int, act: str) -> None:
@@ -314,74 +341,118 @@ async def on_order_button(interaction: discord.Interaction, oid: int, act: str) 
         await interaction.response.send_message("Заказ уже закрыт.", ephemeral=True)
         return
     user = interaction.user
+    act = {"take": "start", "cancel": "close"}.get(act, act)  # кнопки старых карточек
 
-    if act == "cancel":
-        if not can_cancel(user, o):
-            await no_rights(interaction, "⛔ Закрыть заказ может заказчик или офицер.")
+    if act == "close":
+        if user.id != o["author_id"] and not is_admin(user):
+            await no_rights(interaction, "⛔ Закрыть заказ может только заказчик.")
             return
-        db.set(oid, status="cancelled")
-        db.log(oid, user.id, "cancelled")
-    else:
-        if not is_worker(user):
-            await no_rights(interaction)
-            return
-        takers = db.takers(oid)
-        if act == "take":
-            if not db.take(oid, user.id):
-                await interaction.response.send_message("Вы уже взяли этот заказ.", ephemeral=True)
-                return
-            if o["status"] == "new":
-                db.set(oid, status="taken")
-            db.log(oid, user.id, "taken")
-            await order_thread(interaction.client, o, user)
-            if user.id != o["author_id"]:
-                await dm(interaction.client, o["author_id"],
-                         f"🙋 {user.display_name} взял ваш заказ №{oid}. {order_link(o)}")
-        elif act == "drop":
-            if not db.drop(oid, user.id):
-                await interaction.response.send_message("Вы не брали этот заказ.", ephemeral=True)
-                return
-            if not db.takers(oid):
-                db.set(oid, status="new")
-            db.log(oid, user.id, "dropped")
-        elif act == "stat":
-            await interaction.response.defer()
-            return
-        else:
-            if act.startswith("to"):  # выбор из меню
-                new = act[2:]
-                if new == "taken" and not takers and user.id == o["author_id"]:
-                    new = "new"
-                if new == o["status"] or (new == "taken" and o["status"] == "new"):
-                    await interaction.response.defer()
-                    return
-            elif act == "back":
-                new = BACK.get(o["status"])
-                if new == "taken" and not takers:
-                    new = "new"
-            else:  # fwd и старые prod/ship/done
-                new = FWD.get(o["status"])
-            if new is None:
-                await interaction.response.send_message("Дальше этапа нет.", ephemeral=True)
-                return
-            if user.id not in takers and user.id != o["author_id"] and not has_any(user, officer_roles()) \
-                    and not is_admin(user):
-                await no_rights(interaction, "⛔ Этап меняют исполнители, заказчик или офицеры. Сначала «Принять».")
-                return
-            if user.id not in takers and (new != "delivered" or not takers) and user.id != o["author_id"]:
-                db.take(oid, user.id)  # кто двигает производство — тот исполнитель (и попадает в статистику)
-            db.set(oid, status=new)
-            db.log(oid, user.id, new)
-            if new in ("shipped", "delivered") and user.id != o["author_id"]:
-                what = "отправлен" if new == "shipped" else "доставлен"
-                await dm(interaction.client, o["author_id"], f"🚚 Ваш заказ №{oid} {what}. {order_link(o)}")
-
-    o = db.get(oid)
+        await interaction.response.send_modal(CloseOrderModal(oid))
+        return
+    if not is_worker(user):
+        await no_rights(interaction)
+        return
+    if act == "report":
+        await interaction.response.send_message(f"📝 Отчёт по заказу №{oid}:", view=ReportView(oid), ephemeral=True)
+        return
+    if act != "start":
+        await interaction.response.send_message("Карточка устарела — обновится сама после перезапуска бота.",
+                                                ephemeral=True)
+        return
+    if not db.take(oid, user.id):
+        await interaction.response.send_message("Вы уже выполняете этот заказ.", ephemeral=True)
+        return
+    db.set(oid, status="work")
+    db.log(oid, user.id, "work")
+    await interaction.response.edit_message(embed=order_embed(db.get(oid)), view=order_view(db.get(oid)))
+    await order_thread(interaction.client, o, user)
+    if user.id != o["author_id"]:
+        await dm(interaction.client, o["author_id"], f"🛠️ {user.display_name} приступил к вашему заказу №{oid}. "
+                                                   f"{order_link(o)}")
     schedule_orders_list(interaction.client)
-    await interaction.response.edit_message(embed=order_embed(o), view=order_view(o))
-    await refresh_order_card(interaction.client, o, skip_message_id=getattr(interaction.message, "id", None))
-    if o["status"] in ("delivered", "cancelled"):
-        await close_order_thread(interaction.client, oid, o["status"])
+
+
+async def order_report(interaction: discord.Interaction, oid: int, choice: str) -> None:
+    o = db.get(oid)
+    if o is None or o["status"] not in OPEN:
+        await interaction.response.edit_message(content="Заказ уже закрыт.", view=None)
+        return
+    user = interaction.user
+    takers = db.takers(oid)
+    if choice == "refuse":
+        if user.id not in takers:
+            await interaction.response.edit_message(content="Вы не выполняете этот заказ.", view=None)
+            return
+        db.drop(oid, user.id)
+        if not db.takers(oid) and o["status"] in ("work", "new", "taken", "production"):
+            db.set(oid, status="waiting")
+        db.log(oid, user.id, "refused")
+        text = "↩️ Вы отказались от выполнения."
+    elif choice == "partial":
+        db.drop(oid, user.id)
+        db.set(oid, status="partial")
+        db.log(oid, user.id, "partial")
+        text = "🧩 Отмечено: частично выполнен."
+    else:
+        db.set(oid, status="done")
+        db.log(oid, user.id, "done")
+        text = "✅ Отмечено: выполнен. Заказчику отправлено уведомление."
+        if user.id != o["author_id"]:
+            await dm(interaction.client, o["author_id"],
+                     f"✅ Ваш заказ №{oid} «{order_goal(o)}» выполнен ({user.display_name}). "
+                     f"Проверьте и закройте его. {order_link(o)}")
+    await interaction.response.edit_message(content=text, view=None)
+    o = db.get(oid)
+    await refresh_order_card(interaction.client, o)
+    tid = order_thread_id(oid)
+    thread = interaction.client.get_channel(tid) if tid else None
+    if thread is not None:
+        note = {"refuse": f"↩️ {user.mention} отказался от выполнения.",
+                "partial": f"🧩 {user.mention}: заказ выполнен частично.",
+                "done": f"✅ {user.mention}: заказ выполнен. <@{o['author_id']}>, проверьте и закройте заказ."}[choice]
+        try:
+            await thread.send(note, allowed_mentions=discord.AllowedMentions(
+                users=[discord.Object(o["author_id"])] if choice == "done" else False))
+        except discord.HTTPException:
+            pass
+    schedule_orders_list(interaction.client)
+
+
+async def finish_order(interaction: discord.Interaction, oid: int) -> None:
+    """Заказчик закрыл заказ: итог в Префектуру, копия в Инвентариум, ветка удаляется."""
+    o = db.get(oid)
+    if o is None or o["status"] not in OPEN:
+        await interaction.response.send_message("Заказ уже закрыт.", ephemeral=True)
+        return
+    done_by = db.contributors(oid)
+    final = "delivered" if done_by else "cancelled"
+    db.set(oid, status=final)
+    db.log(oid, interaction.user.id, "closed")
+    await interaction.response.send_message("🔒 Заказ закрыт.", ephemeral=True)
+    o = db.get(oid)
+    client = interaction.client
+    from cogs.janitor import archive_card
+    await archive_card(client, order_embed(o), "Заказ закрыт")
+    channel = client.get_channel(prefecture_channel_id() or 0)
+    if channel is not None:
+        if done_by:
+            text = (f"✅ Заказ №{oid} «{order_goal(o)}» выполнен · заказчик <@{o['author_id']}>\n"
+                    f"🏅 Исполнители: " + ", ".join(f"<@{u}>" for u in done_by))
+        else:
+            text = f"🔒 Заказ №{oid} «{order_goal(o)}» закрыт без выполнения · заказчик <@{o['author_id']}>"
+        try:
+            await channel.send(text[:2000], allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
+    schedule_orders_list(client)
+    tid = order_thread_id(oid)
+    thread = client.get_channel(tid) if tid else None
+    if thread is not None:
+        await asyncio.sleep(3)  # чтобы ответ «закрыт» успел показаться
+        try:
+            await thread.delete()
+        except discord.HTTPException as e:
+            log.warning("Ветка заказа %s не удалена: %s", oid, e)
 
 
 # ---------- приватная ветка заказа ----------
@@ -439,7 +510,7 @@ async def create_order_thread(client: discord.Client, o: dict, channel) -> None:
 
 
 async def order_thread(client: discord.Client, o: dict, taker: discord.abc.User) -> None:
-    """Исполнитель взял заказ — добавить его в ветку."""
+    """Исполнитель приступил — добавить его в ветку."""
     tid = order_thread_id(o["id"])
     thread = client.get_channel(tid) if tid else None
     if thread is None:
@@ -453,7 +524,7 @@ async def order_thread(client: discord.Client, o: dict, taker: discord.abc.User)
         if thread.archived:
             await thread.edit(archived=False)
         await thread.add_user(taker)
-        await thread.send(f"🙋 {taker.mention} взял заказ.", allowed_mentions=discord.AllowedMentions.none())
+        await thread.send(f"🛠️ {taker.mention} приступил к заказу.", allowed_mentions=discord.AllowedMentions.none())
         from cogs.warehouses import drop_added_later
         drop_added_later(thread)
     except discord.HTTPException:
@@ -475,101 +546,6 @@ async def refresh_order_card(client: discord.Client, o: dict, skip_message_id: O
             await thread.edit(name=order_thread_name(o))
     except discord.HTTPException:
         pass
-
-
-async def close_order_thread(client: discord.Client, oid: int, status: str) -> None:
-    tid = order_thread_id(oid)
-    thread = client.get_channel(tid) if tid else None
-    if thread is None:
-        return
-    from cogs.janitor import archive_card, later_channel
-    o = db.get(oid)
-    if o is not None:
-        await archive_card(client, order_embed(o), "Заказ закрыт")
-        if status == "delivered":  # выполненный заказ — карточка и в Префектуру
-            channel = client.get_channel(prefecture_channel_id() or 0)
-            if channel is not None:
-                done = order_embed(o)
-                done.title = f"✅ Заказ выполнен · {done.title}"
-                try:
-                    m = await channel.send(embed=done, allowed_mentions=discord.AllowedMentions.none())
-                    db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_done:{oid}", str(m.id)))
-                    db.conn.commit()
-                except discord.HTTPException:
-                    pass
-    try:
-        view = discord.ui.View(timeout=None)
-        view.add_item(OrderRestore(oid))
-        await thread.send(f"🔒 Заказ закрыт: {STATUSES[status][0]}. Ветка удалится <t:{int(time.time()) + 15 * 60}:R> "
-                          "(копия карточки — в «Инвентариуме»). Нажали случайно — жмите «↩️ Вернуть».", view=view)
-        await thread.edit(locked=True)
-    except discord.HTTPException:
-        pass
-    later_channel(thread.id, 15 * 60)
-
-
-class OrderRestore(discord.ui.DynamicItem[discord.ui.Button], template=r"ordr:(?P<oid>[0-9]+)"):
-    """«↩️ Вернуть» — отменить случайное закрытие заказа (пока ветка не удалена)."""
-
-    def __init__(self, oid: int) -> None:
-        super().__init__(discord.ui.Button(label="Вернуть", emoji="↩️", style=discord.ButtonStyle.primary,
-                                           custom_id=f"ordr:{oid}"))
-        self.oid = oid
-
-    @classmethod
-    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match, /):
-        return cls(int(match["oid"]))
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        await restore_order(interaction, self.oid)
-
-
-async def restore_order(interaction: discord.Interaction, oid: int) -> None:
-    o = db.get(oid)
-    if o is None or o["status"] in OPEN:
-        await interaction.response.send_message("Заказ уже открыт.", ephemeral=True)
-        return
-    user = interaction.user
-    if not (user.id == o["author_id"] or user.id in db.takers(oid) or is_officer(user)):
-        await no_rights(interaction, "⛔ Вернуть заказ может заказчик, исполнитель или офицер.")
-        return
-    db.set(oid, status="production")  # заказ пересоздаётся заново — сразу «В производстве»
-    db.log(oid, user.id, "restored")
-    from cogs.janitor import cancel_later_channel
-    thread = interaction.channel
-    done = db.conn.execute("SELECT value FROM meta WHERE key = ?", (f"order_done:{oid}",)).fetchone()
-    if done:  # убрать «Заказ выполнен» из Префектуры
-        channel = interaction.client.get_channel(prefecture_channel_id() or 0)
-        if channel is not None:
-            try:
-                await channel.get_partial_message(int(done[0])).delete()
-            except discord.HTTPException:
-                pass
-        db.conn.execute("DELETE FROM meta WHERE key = ?", (f"order_done:{oid}",))
-        db.conn.commit()
-    await interaction.response.defer()
-    o = db.get(oid)
-    if isinstance(thread, discord.Thread):
-        cancel_later_channel(thread.id)
-        try:
-            await thread.edit(archived=False, locked=False)
-        except discord.HTTPException:
-            pass
-        old = db.conn.execute("SELECT value FROM meta WHERE key = ?", (f"order_card:{oid}",)).fetchone()
-        for mid in ([int(old[0])] if old else []) + ([interaction.message.id] if interaction.message else []):
-            try:  # старую карточку и уведомление о закрытии — убрать
-                await thread.get_partial_message(mid).delete()
-            except discord.HTTPException:
-                pass
-        try:
-            card = await thread.send(
-                content=f"↩️ Заказ возвращён ({user.mention}) · заказчик <@{o['author_id']}>",
-                embed=order_embed(o), view=order_view(o), allowed_mentions=discord.AllowedMentions.none())
-            db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_card:{oid}", str(card.id)))
-            db.conn.commit()
-        except discord.HTTPException:
-            pass
-    schedule_orders_list(interaction.client)
 
 
 async def dm(client: discord.Client, user_id: int, text: str) -> None:
@@ -598,17 +574,19 @@ def find_warehouse(text: str) -> Optional[int]:
         return None
 
 
-class OrderForm(discord.ui.Modal, title="Новый производственный заказ"):
-    """Что нужно · цель · склад из списка (или место текстом) · приоритет."""
+class OrderForm(discord.ui.Modal, title="Новый заказ"):
+    """Цель · что нужно · склад (необязательно) · приоритет."""
 
     def __init__(self, member: Optional[discord.abc.User] = None) -> None:
         super().__init__()
-        self.items = discord.ui.TextInput(label="Что нужно", style=discord.TextStyle.paragraph, max_length=1000,
-                                          placeholder="Например:\n100 ящиков 7.62\n20 ящиков бинтов")
-        self.add_item(self.items)
-        self.goal = discord.ui.TextInput(label="Цель (необязательно)", max_length=300, required=False,
-                                         placeholder="Танковая опка, рары на тяжёлую технику, самолёты, корабль…")
+        self.goal = discord.ui.TextInput(label="Цель", max_length=90,
+                                         placeholder="Танковая операция, снабжение завода, рары на самолёты…")
         self.add_item(self.goal)
+        self.items = discord.ui.TextInput(
+            label="Что нужно", style=discord.TextStyle.paragraph, max_length=1000,
+            placeholder="Например:\n25 коробок рубашек\n10 коробок 7.62\nили: привезти бматы на бункерную базу "
+                        "в Deadlands / Abandoned Ward (скриншот в чате ниже)")
+        self.add_item(self.items)
         self.warehouse = None
         options = []
         try:
@@ -626,40 +604,33 @@ class OrderForm(discord.ui.Modal, title="Новый производственн
         except Exception:
             options = []
         if options:
-            self.warehouse = discord.ui.Select(placeholder="Выберите склад", options=options, required=False)
-            self.add_item(discord.ui.Label(text="Куда доставить — склад", component=self.warehouse,
-                                           description="Или впишите место ниже, если склада нет в списке"))
-        self.destination = discord.ui.TextInput(
-            label="…или место текстом" if options else "Куда доставить", max_length=150, required=not options,
-            placeholder="Например: Deadlands / Abandoned Ward")
-        self.add_item(self.destination)
+            self.warehouse = discord.ui.Select(placeholder="Выбор существующего склада", options=options,
+                                               required=False)
+            self.add_item(discord.ui.Label(text="Доставить на склад (необязательно)", component=self.warehouse))
         self.priority = discord.ui.Select(options=[
-            discord.SelectOption(label=label, value=key, default=key == "normal") for key, label in PRIORITIES.items()])
+            discord.SelectOption(label=PRIORITIES[k].split(" ", 1)[1], emoji=PRIORITIES[k].split(" ", 1)[0], value=k,
+                                 default=k == "normal") for k in FORM_PRIORITIES])
         self.add_item(discord.ui.Label(text="Приоритет", component=self.priority))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        deadline = None
         if not is_worker(interaction.user):
             await no_rights(interaction, "⛔ Заказы создают Фабрумы и выше.")
             return
         wid = int(self.warehouse.values[0]) if self.warehouse is not None and self.warehouse.values else None
-        destination = self.destination.value.strip()
+        destination = ""
         if wid:
             from cogs import warehouses
             w = warehouses.db.get(wid)
             if w is not None:
                 destination = f"№{w['id']} {w['name']}"
-        elif not destination:
-            await interaction.response.send_message("Выберите склад или впишите место доставки.", ephemeral=True)
-            return
         draft = {
             "channel_id": prefecture_channel_id() or interaction.channel.id,
             "items": self.items.value.strip(),
             "destination": destination,
-            "warehouse_id": wid or find_warehouse(destination),
+            "warehouse_id": wid,
             "comment": self.goal.value.strip(),
             "priority": (self.priority.values or ["normal"])[0],
-            "deadline": deadline,
+            "deadline": None,
             "author_id": interaction.user.id,
         }
         await interaction.response.send_message("⏳ Публикую…", ephemeral=True)
@@ -674,6 +645,14 @@ async def publish_order(interaction: discord.Interaction, draft: dict) -> None:
     await create_order_thread(interaction.client, o, interaction.channel)
     schedule_orders_list(interaction.client)
     tid = order_thread_id(oid)
+    channel = interaction.client.get_channel(prefecture_channel_id() or 0)
+    if channel is not None:  # уведомление в чат Префектуры
+        goal = f"[{order_goal(o)}](https://discord.com/channels/{config.GUILD_ID}/{tid})" if tid else order_goal(o)
+        try:
+            await channel.send(f"📦 Новый заказ: **{goal}** · {PRIORITIES.get(o['priority'], '')} · "
+                               f"заказчик {interaction.user.mention}", allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
     link = f" Ветка заказа: <#{tid}>" if tid else ""
     await interaction.edit_original_response(content=f"✅ Заказ №{oid} добавлен в список заказов.{link}")
     log.info("Заказ %s создан (%s)", oid, interaction.user)
@@ -706,7 +685,7 @@ def schedule_orders_list(client: discord.Client, delay: float = 3) -> None:
         pass
 
 
-PRIORITY_ORDER = {"urgent": 0, "normal": 1, "low": 2}
+PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 
 
 
@@ -716,14 +695,14 @@ def orders_embeds() -> list[discord.Embed]:
         return [discord.Embed(title="📋 Заказы", description="Открытых заказов нет.",
                               color=discord.Color.orange())]
     blocks = []
-    for o in items:  # срочность · заказ (ссылка на ветку) · этап · кто взял
-        first = o["items"].splitlines()[0][:60]
+    for o in items:  # приоритет · цель (ссылка на ветку) · статус · исполнители
+        first = order_goal(o)[:60]
         tid = order_thread_id(o["id"])
         if tid:
             first = f"[{first}](https://discord.com/channels/{config.GUILD_ID}/{tid})"
-        takers = " ".join(f"<@{u}>" for u in db.takers(o["id"])) or "не взят"
-        blocks.append(f"{PRIORITIES[o['priority']].split()[0]} **№{o['id']}** {first} · "
-                      f"{STATUSES[o['status']][0]} · 🙋 {takers}")
+        takers = " ".join(f"<@{u}>" for u in db.takers(o["id"])) or "нет исполнителей"
+        blocks.append(f"{PRIORITIES.get(o['priority'], '🟢').split()[0]} **№{o['id']}** {first} · "
+                      f"{STATUSES.get(o['status'], (o['status'],))[0]} · 🙋 {takers}")
     embeds, chunk = [], ""
     for b in blocks:
         if len(chunk) + len(b) + 2 > 3900:
@@ -1289,8 +1268,8 @@ class Prefecture(commands.Cog):
             db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('orders_cards_removed2', '1')")
             db.conn.commit()
         await ensure_panel_thread(self.bot, channel)
-        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'order_cards_v4'").fetchone():
-            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('order_cards_v4', '1')")
+        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'order_cards_v5'").fetchone():
+            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('order_cards_v5', '1')")
             db.conn.commit()
             for o in db.open_orders():  # новые карточки в ветках заказов
                 await refresh_order_card(self.bot, o)
@@ -1415,6 +1394,6 @@ async def setup(bot: commands.Bot) -> None:
     global db, mpf
     db = DB(DB_PATH)
     mpf = MpfDB(db.conn)
-    bot.add_dynamic_items(OrderButton, OrderStage, MpfButton, OrderRestore)
+    bot.add_dynamic_items(OrderButton, MpfButton)
     bot.add_view(PrefecturePanel())
     await bot.add_cog(Prefecture(bot))

@@ -204,9 +204,9 @@ def weekly_embed(guild: discord.Guild, days: int = 7) -> discord.Embed:
         if prefecture.db is not None:
             c = prefecture.db.conn
             made = _q(c, "SELECT COUNT(*) FROM orders WHERE created_at >= ? AND status != 'cancelled'", (since,))[0][0]
-            delivered = _q(c, "SELECT t.user_id, COUNT(*) FROM orders o JOIN order_takers t ON t.order_id = o.id "
-                              "WHERE o.status = 'delivered' AND o.updated_at >= ? GROUP BY t.user_id "
-                              "ORDER BY COUNT(*) DESC", (since,))
+            delivered = _q(c, "SELECT l.user_id, COUNT(DISTINCT o.id) FROM orders o JOIN order_log l ON l.order_id = o.id "
+                              "WHERE o.status = 'delivered' AND o.updated_at >= ? AND l.status IN ('partial', 'done') "
+                              "GROUP BY l.user_id ORDER BY COUNT(DISTINCT o.id) DESC", (since,))
             done = _q(c, "SELECT COUNT(*) FROM orders WHERE status = 'delivered' AND updated_at >= ?", (since,))[0][0]
             open_now = len(prefecture.db.open_orders())
             text = f"Заказов: {made}\nДоставлено: {done}\nОткрыто сейчас: {open_now}"

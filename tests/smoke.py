@@ -123,43 +123,90 @@ def inter(user, client, channel=None, message=None):
 
 # ---------------- заказы ----------------
 
-@check("Заказ: принять → этапы из меню → выполнено → вернуть")
+@check("Заказ: приступить → отчитаться → закрыть (только заказчик, «ЗАКРЫТЬ»)")
 async def t_orders():
     async def noop(*a, **k):
         pass
     P.dm = noop
     P.is_worker = lambda u: True
-    closed = []
-
-    async def fake_close(client, oid, status):
-        closed.append(status)
-    orig_close = P.close_order_thread
-    P.close_order_thread = fake_close
-    P.refresh_order_card = noop
     P.schedule_orders_list = lambda *a: None
+    P.order_thread = noop
+    P.refresh_order_card = noop
+    pref = Text("префектура")
+    F.chans[pref.id] = pref
+    P.db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('channel_id', ?)", (str(pref.id),))
+    P.db.conn.commit()
+    oid = new_order(author=1)
+    P.db.set(oid, comment="Танковая операция")
+    a = types.SimpleNamespace(id=2, mention="@a", display_name="a", roles=[])
+    b = types.SimpleNamespace(id=3, mention="@b", display_name="b", roles=[])
+    cl = F.client()
+    # карточка и кнопки
+    labels = [c.item.label for c in P.order_view(P.db.get(oid)).children]
+    assert labels == ["Приступить", "Отчитаться", "Закрыть заказ"], labels
+    assert "Нет исполнителей" in P.order_embed(P.db.get(oid)).description
+    await P.on_order_button(inter(a, cl), oid, "start")
+    await P.on_order_button(inter(b, cl), oid, "start")
+    assert P.db.get(oid)["status"] == "work" and P.db.takers(oid) == [2, 3]
+    i = inter(a, cl)
+    await P.on_order_button(i, oid, "report")
+    assert isinstance(i.response.sent[0][0] == "send" and i.response.sent[0], tuple)
+    await P.order_report(inter(a, cl), oid, "partial")
+    assert P.db.get(oid)["status"] == "partial" and P.db.takers(oid) == [3]
+    await P.order_report(inter(b, cl), oid, "refuse")
+    assert P.db.takers(oid) == [] and P.db.get(oid)["status"] == "partial"
+    await P.order_report(inter(b, cl), oid, "done")
+    assert P.db.get(oid)["status"] == "done" and P.db.contributors(oid) == [2, 3]
+    # закрыть: чужой — нельзя
+    async def no_rights(inter_, text="x"):
+        inter_.response.sent.append(("denied", text))
+    orig_nr = P.no_rights
+    P.no_rights = no_rights
     try:
-        oid = new_order()
-        w = types.SimpleNamespace(id=2, mention="@w", display_name="w", roles=[])
-        cl = F.client()
-        await P.on_order_button(inter(w, cl), oid, "take")
-        assert P.db.get(oid)["status"] == "taken", P.db.get(oid)["status"]
-        await P.on_order_button(inter(w, cl), oid, "toproduction")
-        assert P.db.get(oid)["status"] == "production"
-        await P.on_order_button(inter(w, cl), oid, "todelivered")
-        assert P.db.get(oid)["status"] == "delivered" and closed == ["delivered"]
+        P.is_admin = lambda u: False
+        i = inter(a, cl)
+        await P.on_order_button(i, oid, "close")
+        assert i.response.sent[0][0] == "denied"
+        i = inter(types.SimpleNamespace(id=1, roles=[]), cl)
+        await P.on_order_button(i, oid, "close")
+        assert i.response.sent[0][0] == "modal"
+        m = i.response.sent[0][1]
+        m.confirm._value = "нет"
+        j = inter(types.SimpleNamespace(id=1, roles=[]), cl)
+        await m.on_submit(j)
+        assert P.db.get(oid)["status"] == "done"
+        m.confirm._value = "закрыть"
+        await m.on_submit(j)
     finally:
-        P.close_order_thread = orig_close
-    view = P.order_view(P.db.get(oid))
-    assert view is None  # закрытый заказ — без кнопок
-    labels = [getattr(getattr(c, "item", c), "label", None) for c in P.order_view({"id": 1, "status": "taken"}).children]
-    assert "Закрыть заказ" in labels and "Принять" in labels
+        P.no_rights = orig_nr
+    assert P.db.get(oid)["status"] == "delivered"
+    msg = [e for e in F.log if e[0] == "send" and e[1] == "префектура"][-1][2]
+    assert "выполнен" in msg, msg
+    assert P.db.delivered_count(2) == 1 and P.db.delivered_count(3) == 1
+
+
+@check("Заказ: отказ последнего исполнителя → «Ждёт выполнения»")
+async def t_orders_wait():
+    async def noop(*a, **k):
+        pass
+    P.dm = noop
+    P.is_worker = lambda u: True
+    P.schedule_orders_list = lambda *a: None
+    P.order_thread = noop
+    P.refresh_order_card = noop
+    oid = new_order()
+    a = types.SimpleNamespace(id=2, mention="@a", display_name="a", roles=[])
+    cl = F.client()
+    await P.on_order_button(inter(a, cl), oid, "start")
+    await P.order_report(inter(a, cl), oid, "refuse")
+    assert P.db.get(oid)["status"] == "waiting"
 
 
 @check("Заказ: список — одна строка на заказ")
 async def t_order_list():
     new_order("production")
     text = P.orders_embeds()[0].description
-    assert "№1" in text and "не взят" in text and "Деды" not in text, text
+    assert "№1" in text and "нет исполнителей" in text and "Деды" not in text, text
 
 
 @check("Префектура: сброс удаляет заказы и технику")
