@@ -240,6 +240,8 @@ async def t_calc():
     assert "3 300 бматов" in CA.report("25 рубашек, 10 ящиков 7.62").description
     assert not P.db.open_orders()  # заказ не создаётся
     assert len(CA.CalcModal().items.placeholder) <= 100
+    v = CA.report("2 хатчета, фальшион").description
+    assert "230 рматов" in v and "135 рматов" in v and "ящиками по 3" in v, v
 
 
 @check("Заказ: отказ последнего исполнителя → «Ждёт выполнения»")

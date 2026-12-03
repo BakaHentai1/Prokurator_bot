@@ -66,6 +66,46 @@ DEFAULT: dict[str, tuple] = {
     "tripod": ("Треноги", {"b": 100}, 5, [r"тренож", r"треног", r"tripod"]),
     "bucket": ("Вёдра", {"b": 80}, 50, [r"ведр", r"вёдр", r"bucket"]),
 }
+# Техника Колонии из Гаража: (название, {ресурс: за машину}, [как называют]). В MPF — ящик из 3 машин.
+VEHICLES: dict[str, tuple] = {
+    "caster": ('03MM "Caster" (мотоцикл)', {"b": 85}, [r"кастер", r"caster", r"мотоцикл"]),
+    "koronides": ('120-68 "Koronides" (пушка)', {"r": 50}, [r"коронид", r"koronides"]),
+    "tisiphone": ('30-250 "Tisiphone" (пушка)', {"r": 35}, [r"тисифон", r"tisiphone"]),
+    "falchion": ('85K-b "Falchion"', {"r": 135}, [r"фальшион", r"фалчион", r"фальхион", r"falchion"]),
+    "bardiche": ('86K-a "Bardiche"', {"r": 165}, [r"бардиш", r"bardiche"]),
+    "nemesis": ('90T-v "Nemesis"', {"r": 150}, [r"немезид", r"nemesis"]),
+    "ram": ('AA-2 Battering Ram', {"r": 20}, [r"таран", r"battering"]),
+    "acheron": ('AB-8 "Acheron"', {"r": 20}, [r"ахерон", r"acheron"]),
+    "sagittarii": ('G40 "Sagittarii"', {"r": 20}, [r"сагиттари", r"sagittari"]),
+    "hatchet": ('H-5 "Hatchet"', {"r": 115}, [r"хатчет", r"hatchet"]),
+    "sagaris": ('HA-1 "Sagaris"', {"r": 125}, [r"сагарис", r"sagaris"]),
+    "scorpion": ('HC-2 "Scorpion"', {"r": 100}, [r"скорпион", r"scorpion"]),
+    "javelin": ('HH-a "Javelin"', {"r": 55}, [r"джавелин", r"javelin"]),
+    "hauler": ('R-1 Hauler (грузовик)', {"b": 100}, [r"(?<![a-zа-я])r-?1(?!\d)", r"грузовик", r"r-1 hauler"]),
+    "atlas": ('R-5 "Atlas" Hauler', {"b": 120}, [r"атлас", r"atlas", r"(?<![a-zа-я])r-?5(?!\d)"]),
+    "salus": ('R-12 "Salus" (скорая)', {"b": 150}, [r"салус", r"salus", r"скор(ая|ую|ых)", r"амбуланс"]),
+    "chariot": ('R-15 "Chariot"', {"b": 100}, [r"чариот", r"колесниц", r"chariot"]),
+    "stolon": ('RR-3 "Stolon" (топливо)', {"b": 100}, [r"столон", r"stolon", r"топливозаправ", r"бензовоз"]),
+    "actaeon": ('T12 "Actaeon" (танкетка)', {"r": 35}, [r"актеон", r"actaeon", r"танкетк"]),
+    "xiphos": ('T3 "Xiphos" (броневик)', {"r": 25}, [r"ксифос", r"xiphos", r"броневик"]),
+    "argonaut": ('UV-05a "Argonaut"', {"r": 10}, [r"аргонавт", r"argonaut"]),
+    "crane": ('BMS Class 2 (кран)', {"b": 125}, [r"кран", r"crane"]),
+    "flatbed": ('BMS Packmule Flatbed', {"r": 30}, [r"платформ", r"flatbed", r"packmule", r"пэкмул"]),
+    "rig": ('BMS Universal Assembly Rig', {"b": 100}, [r"assembly rig", r"сборочн"]),
+    "junkwagon": ('Rooster Junkwagon', {"b": 100}, [r"junkwagon", r"джанквагон"]),
+    "lamploader": ('Rooster Lamploader', {"b": 100}, [r"lamploader"]),
+    "tumblebox": ('Rooster Tumblebox', {"b": 100}, [r"tumblebox"]),
+}
+MPF_STEPS = (0.9, 0.8, 0.7, 0.6, 0.5)  # скидка MPF по ящикам заказа: 10 %, 20 %… 50 %
+
+
+def mpf_vehicle_cost(per_vehicle: dict[str, int], count: int) -> dict[str, int]:
+    """MPF: ящик = 3 машины, заказ до 5 ящиков, скидка растёт с каждым ящиком."""
+    crates = -(-count // 3)
+    factor = sum(MPF_STEPS[i % 5] for i in range(crates)) * 3
+    return {r: round(v * factor) for r, v in per_vehicle.items()}
+
+
 NUMBER = re.compile(r"(?<![\d.,])(\d{1,4})(?![\d.,]*\s*мм)(?![.,]\d)")
 
 
@@ -101,7 +141,7 @@ def parse(text: str) -> tuple[list[tuple[str, int]], int]:
         if not chunk:
             continue
         hit = None
-        for key, (_, _, _, aliases) in table.items():
+        for key, aliases in [(k, v[3]) for k, v in table.items()] + [("v:" + k, v[2]) for k, v in VEHICLES.items()]:
             for a in aliases:
                 m = re.search(a, chunk)
                 if m and (hit is None or len(m.group(0)) > len(hit[1].group(0))):
@@ -111,19 +151,20 @@ def parse(text: str) -> tuple[list[tuple[str, int]], int]:
             continue
         rest = chunk[:hit[1].start()] + " " + chunk[hit[1].end():]
         n = NUMBER.search(rest)
-        if n is None:
+        if n is None and not hit[0].startswith("v:"):
             unknown += 1
             continue
-        found.append((hit[0], int(n.group(1))))
+        found.append((hit[0], int(n.group(1)) if n else 1))  # технику без числа считаем за 1
     return found, unknown
 
 
 def totals(found: list[tuple[str, int]]) -> dict[str, int]:
     table = prices()
     sums = {r: 0 for r in RES}
-    for key, crates in found:
-        for r, v in table[key][1].items():
-            sums[r] += v * crates
+    for key, n in found:
+        cost = VEHICLES[key[2:]][1] if key.startswith("v:") else table[key][1]
+        for r, v in cost.items():
+            sums[r] += v * n
     return sums
 
 
@@ -139,26 +180,38 @@ def report(text: str) -> discord.Embed:
         return discord.Embed(title="🧮 Калькулятор", color=discord.Color.orange(),
                              description="Не распознал ни одной позиции.\nПример: `25 рубашек, 10 ящиков 7.62, 5 ящиков 120мм`")
     table = prices()
-    rows = [f"• {table[k][0]} — {n} ящ. → {fmt({r: v * n for r, v in table[k][1].items()})}" for k, n in found]
+    rows, mpf = [], {r: 0 for r in RES}
+    for k, n in found:
+        if k.startswith("v:"):
+            name, cost, _ = VEHICLES[k[2:]]
+            rows.append(f"🚗 {name} — {n} шт. → {fmt({r: v * n for r, v in cost.items()})}")
+            for r, v in mpf_vehicle_cost(cost, n).items():
+                mpf[r] += v
+        else:
+            rows.append(f"• {table[k][0]} — {n} ящ. → {fmt({r: v * n for r, v in table[k][1].items()})}")
+            for r, v in table[k][1].items():
+                mpf[r] += round(v * n * MPF_FULL_ORDER)
     sums = totals(found)
-    text = "\n".join(rows) + f"\n\n**Итого на заводе:** {fmt(sums)}"
+    text = "\n".join(rows) + f"\n\n**Итого (завод / гараж):** {fmt(sums)}"
     if sums["b"]:
         trips = -(-sums["b"] // BMATS_PER_TRUCK)
         text += f"\n🚚 ~{trips} {'рейс' if trips == 1 else 'рейса' if trips < 5 else 'рейсов'} грузовика бматов"
-    text += f"\n**В MPF (по 9 ящиков):** ~{fmt(sums, MPF_FULL_ORDER)}"
+    text += f"\n**В MPF:** ~{fmt(mpf)}"
+    if any(k.startswith("v:") for k, _ in found):
+        text += "\n*в MPF техника — целыми ящиками по 3 машины*"
     if unknown:
         text += f"\n*не посчитано строк: {unknown}* — названия смотрите в `/цена`"
     e = discord.Embed(title="🧮 Калькулятор", description=text[:4000], color=discord.Color.orange())
-    e.set_footer(text="Числа — это ящики. Цены за ящик на заводе.")
+    e.set_footer(text="Снабжение — в ящиках, техника — в штуках (MPF: ящик = 3 машины). Только Колония.")
     return e
 
 
 class CalcModal(discord.ui.Modal, title="🧮 Калькулятор"):
     items = discord.ui.TextInput(label="Что посчитать", style=discord.TextStyle.paragraph, max_length=1000,
-                                 placeholder="25 рубашек\n10 ящиков 7.62\n5 ящиков 120мм")
+                                 placeholder="25 рубашек\n10 ящиков 7.62\n2 хатчета, 3 скорпиона")
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_message(embed=report(self.items.value), ephemeral=True)
+        await interaction.response.send_message(embed=report(self.items.value), ephemeral=True, delete_after=600)
 
 
 def is_princeps(member) -> bool:
@@ -174,7 +227,7 @@ class Calc(commands.Cog):
     @app_commands.describe(список="Например: 25 рубашек, 10 ящиков 7.62")
     async def calc(self, interaction: discord.Interaction, список: Optional[str] = None) -> None:
         if список:
-            await interaction.response.send_message(embed=report(список), ephemeral=True)
+            await interaction.response.send_message(embed=report(список), ephemeral=True, delete_after=600)
         else:
             await interaction.response.send_modal(CalcModal())
 
