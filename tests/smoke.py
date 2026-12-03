@@ -163,8 +163,6 @@ async def t_orders():
     assert P.db.takers(oid) == [] and P.db.get(oid)["status"] == "partial"
     P.db.set(oid, priority="urgent")
     assert "Приоритет" not in P.order_embed(P.db.get(oid)).description
-    await P.order_report(inter(b, cl), oid, "done")
-    assert P.db.get(oid)["status"] == "done" and P.db.contributors(oid) == [2, 3]
     # закрыть: чужой — нельзя
     async def no_rights(inter_, text="x"):
         inter_.response.sent.append(("denied", text))
@@ -182,7 +180,7 @@ async def t_orders():
         m.confirm._value = "нет"
         j = inter(types.SimpleNamespace(id=1, roles=[]), cl)
         await m.on_submit(j)
-        assert P.db.get(oid)["status"] == "done"
+        assert P.db.get(oid)["status"] == "partial"
         m.confirm._value = "закрыть"
         await m.on_submit(j)
     finally:
@@ -190,7 +188,13 @@ async def t_orders():
     assert P.db.get(oid)["status"] == "delivered"
     msg = [e for e in F.log if e[0] == "send" and e[1] == "префектура"][-1][2]
     assert "выполнен" in msg, msg
-    assert P.db.delivered_count(2) == 1 and P.db.delivered_count(3) == 1
+    assert P.db.delivered_count(2) == 1
+    # «Выполнен» — заказ закрывается сразу, комментарий уходит в итог
+    oid2 = new_order(author=1)
+    await P.order_report(inter(b, cl), oid2, "done", "всё отвёз")
+    assert P.db.get(oid2)["status"] == "delivered" and P.db.delivered_count(3) == 1
+    msg = [e for e in F.log if e[0] == "send" and e[1] == "префектура"][-1][2]
+    assert "> всё" in msg and "№" + str(oid2) in msg, msg
 
 
 @check("Заказ: изменить (только заказчик), склад удалён, ушедший исполнитель")

@@ -462,28 +462,26 @@ async def order_report(interaction: discord.Interaction, oid: int, choice: str, 
         db.set(oid, status="partial")
         db.log(oid, user.id, "partial")
         text = "🧩 Отмечено: частично выполнен."
-    else:
-        db.set(oid, status="done")
+    else:  # выполнен — заказ закрывается сразу, ветка удаляется
         db.log(oid, user.id, "done")
-        text = "✅ Отмечено: выполнен. Заказчику отправлено уведомление."
+        await interaction.response.send_message("✅ Заказ выполнен и закрыт.", ephemeral=True)
         if user.id != o["author_id"]:
             await dm(interaction.client, o["author_id"],
-                     f"✅ Ваш заказ №{oid} «{order_goal(o)}» выполнен ({user.display_name}). "
-                     f"Проверьте и закройте его. {order_link(o)}")
+                     f"✅ Ваш заказ №{oid} «{order_goal(o)}» выполнен ({user.display_name}) и закрыт.")
+        await close_order(interaction.client, oid, user.id, comment)
+        return
     await interaction.response.send_message(text, ephemeral=True)
     o = db.get(oid)
     await refresh_order_card(interaction.client, o)
     thread = await get_thread(interaction.client, order_thread_id(oid), unarchive=True)
     if thread is not None:
         note = {"refuse": f"↩️ {user.mention} отказался от выполнения.",
-                "partial": f"🧩 {user.mention}: заказ выполнен частично.",
-                "done": f"✅ {user.mention}: заказ выполнен. <@{o['author_id']}>, проверьте и закройте заказ."}[choice]
+                "partial": f"🧩 {user.mention}: заказ выполнен частично."}[choice]
         if comment:
             note += "\n" + "\n".join(f"> {line}" for line in comment.splitlines())
         try:
-            msg = await thread.send(note[:2000], allowed_mentions=discord.AllowedMentions(
-                users=[discord.Object(o["author_id"])] if choice == "done" else False))
-            if comment and choice != "refuse":
+            msg = await thread.send(note[:2000], allowed_mentions=discord.AllowedMentions.none())
+            if comment and choice == "partial":
                 await msg.pin(reason=f"Отчёт по заказу №{oid}")  # «закрепил» уборщик сотрёт через 5 с
         except discord.HTTPException:
             pass
@@ -504,18 +502,22 @@ async def person(client: discord.Client, guild: Optional[discord.Guild], uid: in
 
 
 async def finish_order(interaction: discord.Interaction, oid: int) -> None:
-    """Заказчик закрыл заказ: итог в Префектуру, копия в Инвентариум, ветка удаляется."""
+    """Заказчик закрыл заказ вручную."""
     o = db.get(oid)
     if o is None or o["status"] not in OPEN:
         await interaction.response.send_message("Заказ уже закрыт.", ephemeral=True)
         return
+    await interaction.response.send_message("🔒 Заказ закрыт.", ephemeral=True)
+    await close_order(interaction.client, oid, interaction.user.id)
+
+
+async def close_order(client: discord.Client, oid: int, by_id: int, comment: str = "") -> None:
+    """Закрыть заказ: итог в Префектуру, копия в Инвентариум, ветка удаляется сразу."""
     done_by = db.contributors(oid)
     final = "delivered" if done_by else "cancelled"
     db.set(oid, status=final)
-    db.log(oid, interaction.user.id, "closed")
-    await interaction.response.send_message("🔒 Заказ закрыт.", ephemeral=True)
+    db.log(oid, by_id, "closed")
     o = db.get(oid)
-    client = interaction.client
     from cogs.janitor import archive_card
     await archive_card(client, order_embed(o), "Заказ закрыт")
     channel = client.get_channel(prefecture_channel_id() or 0)
@@ -524,6 +526,8 @@ async def finish_order(interaction: discord.Interaction, oid: int) -> None:
             names = [await person(client, channel.guild, u) for u in done_by]
             text = (f"✅ Заказ №{oid} «{order_goal(o)}» выполнен · заказчик <@{o['author_id']}>\n"
                     f"🏅 Исполнители: " + ", ".join(names))
+            if comment:
+                text += "\n" + "\n".join(f"> {line}" for line in comment.splitlines())
         else:
             text = f"🔒 Заказ №{oid} «{order_goal(o)}» закрыт без выполнения · заказчик <@{o['author_id']}>"
         try:
@@ -532,9 +536,8 @@ async def finish_order(interaction: discord.Interaction, oid: int) -> None:
             pass
     schedule_orders_list(client)
     tid = order_thread_id(oid)
-    thread = client.get_channel(tid) if tid else None
+    thread = await get_thread(client, tid) if tid else None
     if thread is not None:
-        await asyncio.sleep(3)  # чтобы ответ «закрыт» успел показаться
         try:
             await thread.delete()
         except discord.HTTPException as e:
