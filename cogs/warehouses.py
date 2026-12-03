@@ -18,7 +18,6 @@ import asyncio
 import logging
 import sqlite3
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -1694,13 +1693,8 @@ def sort_key(w: dict) -> tuple:
     return (w["region"].casefold(), (w["coords"] or "").casefold(), w["name"].casefold())
 
 
-PANEL_ACTIONS = [
-    ("reset", "Сброс складов (Принцепс)", "⚠️"),
-]
-ACTION_LABELS = dict([(v, l) for v, l, e in PANEL_ACTIONS] + [("pw", "Пароль от склада"),
-                                                              ("join", "Получить доступ к складу"),
-                                                              ("refresh", "Обновить склад"),
-                                                              ("delete", "Удалить склад")])
+ACTION_LABELS = {"pw": "Пароль от склада", "join": "Получить доступ к складу",
+                 "refresh": "Обновить склад", "delete": "Удалить склад"}
 
 
 def picker_items(member: discord.abc.User, action: str) -> list[dict]:
@@ -1821,7 +1815,7 @@ class PickerView(discord.ui.View):
 
 
 class PanelView(discord.ui.View):
-    """Закреплённая панель «Секретариума»: кнопка «Добавить» и меню. Работает после перезапуска."""
+    """Закреплённая панель «Секретариума». Работает после перезапуска."""
 
     def __init__(self) -> None:
         super().__init__(timeout=None)
@@ -1833,24 +1827,11 @@ class PanelView(discord.ui.View):
             return
         await interaction.response.send_modal(WarehouseForm(interaction.user))
 
-    @discord.ui.button(label="Добавить технику", emoji="🚜", style=discord.ButtonStyle.success, custom_id="whp:vehicle")
-    async def add_vehicle(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not has(interaction.user, "create"):
-            await deny(interaction)
-            return
-        await interaction.response.send_modal(WarehouseForm(interaction.user, vehicle=True))
 
     @discord.ui.button(label="Доступ к складу", emoji="🔓", style=discord.ButtonStyle.primary, custom_id="whp:join")
     async def join_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.pick(interaction, "join")
 
-    @discord.ui.button(label="Обновить", emoji="♻️", style=discord.ButtonStyle.primary, custom_id="whp:refresh")
-    async def refresh_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await self.pick(interaction, "refresh")
-
-    @discord.ui.button(label="Удалить", emoji="🗑️", style=discord.ButtonStyle.danger, custom_id="whp:delete")
-    async def delete_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await self.pick(interaction, "delete")
 
     async def pick(self, interaction: discord.Interaction, action: str) -> None:
         if not has_access(interaction.user):
@@ -1863,49 +1844,8 @@ class PanelView(discord.ui.View):
         await interaction.response.send_message(f"**{ACTION_LABELS[action]}** — выберите склад:",
                                                 view=PickerView(action, items), ephemeral=True)
 
-    @discord.ui.select(placeholder="⋯ Ещё", custom_id="whp:menu", row=1, options=[
-        discord.SelectOption(label=label, value=value, emoji=emoji) for value, label, emoji in PANEL_ACTIONS
-    ])
-    async def menu(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
-        choice = select.values[0]
-        if not has_access(interaction.user):
-            await deny(interaction, "⛔ Секретариум — для Центурионов и выше.")
-            return
-        if choice == "list":  # старые панели
-            await self.list_all(interaction)
-        elif choice == "mine":
-            await self.mine(interaction)
-        elif choice == "reset":
-            if not can_reset(interaction.user):
-                await deny(interaction, "⛔ Сброс складов доступен только Принцепсу.")
-                return
-            await interaction.response.send_modal(WarResetModal())
-        else:
-            await self.pick(interaction, choice)
-
-    async def list_all(self, interaction: discord.Interaction) -> None:
-        if not has(interaction.user, "search"):
-            await deny(interaction)
-            return
-        items = sorted(
-            (w for w in db.all() if w["status"] != "closed" and can_see(interaction.user, w)), key=sort_key
-        )
-        await send_list(interaction, items, "📋 Склады Легиона", "Складов пока нет.")
-
-    async def mine(self, interaction: discord.Interaction) -> None:
-        items = sorted(
-            (w for w in db.all() if w["status"] != "closed" and w["owner_id"] == interaction.user.id), key=sort_key
-        )
-        await send_list(interaction, items, "👤 Ваши склады", "У вас пока нет складов.")
 
     # Старые кнопки на ранее опубликованных панелях продолжают работать
-    @discord.ui.button(label="Все склады", custom_id="whp:list", row=4)
-    async def old_list(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await self.list_all(interaction)
-
-    @discord.ui.button(label="Мои склады", custom_id="whp:mine", row=4)
-    async def old_mine(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await self.mine(interaction)
 
     @discord.ui.button(label="Не нажимать!!!", emoji="⚠️", style=discord.ButtonStyle.primary,
                        custom_id="whp:reset", row=0)
@@ -1917,13 +1857,8 @@ class PanelView(discord.ui.View):
 
 
 def panel_view() -> discord.ui.View:
-    """Панель для публикации: «Добавить склад» и меню (кнопки складов — в их ветках)."""
-    view = PanelView()
-    for item in list(view.children):
-        if getattr(item, "custom_id", "") in ("whp:list", "whp:mine", "whp:refresh", "whp:delete",
-                                              "whp:vehicle", "whp:menu"):
-            view.remove_item(item)
-    return view
+    """Панель Секретариума: «Добавить склад», «Доступ к складу», «Не нажимать!!!»."""
+    return PanelView()
 
 
 # ---------- сброс войны ----------

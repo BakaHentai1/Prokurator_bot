@@ -13,10 +13,9 @@
 - Данные хранятся в отдельном файле data/operations.db.
 """
 import logging
-import re
 import sqlite3
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -25,7 +24,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from cogs.consulate import archive, can_create, has_any, is_admin, parse_duration
+from cogs.consulate import archive, can_create, has_any, is_admin
 
 log = logging.getLogger("operations")
 
@@ -149,38 +148,6 @@ def tz_name() -> str:
         return names[off]
     return f"UTC{'+' if off >= 0 else ''}{off:g}"
 
-
-def parse_start(text: str) -> Optional[int]:
-    """«21:00», «22.11 21:00», «22.11.2026 21:00», «через 2ч» → unix-время."""
-    text = text.strip().lower()
-    now = datetime.now(local_tz())
-    if text.startswith("через"):
-        seconds = parse_duration(text[5:])
-        return int(time.time()) + seconds if seconds else None
-
-    m = re.fullmatch(r"(?:(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?\s+)?(\d{1,2})[:.](\d{2})", text)
-    if not m:
-        return None
-    day, month, year, hour, minute = m.groups()
-    try:
-        if day:
-            y = int(year) if year else now.year
-            if y < 100:
-                y += 2000
-            start = now.replace(year=y, month=int(month), day=int(day), hour=int(hour), minute=int(minute),
-                                second=0, microsecond=0)
-            if not year and start < now - timedelta(days=1):
-                start = start.replace(year=start.year + 1)
-        else:
-            start = now.replace(hour=int(hour), minute=int(minute), second=0, microsecond=0)
-            if start <= now:
-                start += timedelta(days=1)
-    except ValueError:
-        return None
-    ts = int(start.timestamp())
-    if ts < time.time() or ts > time.time() + 60 * 86400:
-        return None
-    return ts
 
 
 # ---------- права ----------

@@ -297,82 +297,6 @@ async def move_pending_to_principia(client: discord.Client, thread: discord.Thre
         save_data(data)
 
 
-KIND_ICON = {"member": "📜", "ally": "🤝", "warden": "🛡️"}
-
-
-async def application_thread(client: discord.Client, user: discord.abc.User, kind: str, nickname: str):
-    """Закрытая ветка заявки в Форуме: видят только заявитель и офицеры, выдающие роли."""
-    from cogs.forum import forum_channel
-    name = f"{KIND_ICON.get(kind, '🏛️')} {nickname or user.display_name}"[:90]
-    personal = _threads().get("personal", {}).get(str(user.id))
-    if personal:  # личная ветка новичка уже есть — анкета туда же
-        thread = client.get_channel(personal)
-        if thread is None:
-            try:
-                thread = await client.fetch_channel(personal)
-            except discord.HTTPException:
-                thread = None
-        if thread is not None:
-            try:
-                await thread.edit(name=name, archived=False, locked=False)
-            except discord.HTTPException:
-                pass
-            return thread
-    forum = forum_channel(client)
-    if forum is None:
-        return None
-    try:
-        thread = await forum.create_thread(name=name, type=discord.ChannelType.private_thread, invitable=False,
-                                           auto_archive_duration=10080, reason="Заявка")
-        await thread.add_user(user)
-    except discord.HTTPException as e:
-        log.error("Ветка заявки не создана: %s", e)
-        return None
-    data = _threads()
-    data.setdefault("personal", {})[str(user.id)] = thread.id
-    _save_threads(data)
-    return thread
-
-
-async def drop_personal_thread(client: discord.Client, user_id: int) -> None:
-    data = _threads()
-    tid = data.get("personal", {}).pop(str(user_id), None)
-    if tid is None:
-        return
-    _save_threads(data)
-    thread = client.get_channel(tid)
-    try:
-        if thread is None:
-            thread = await client.fetch_channel(tid)
-        await thread.delete()
-    except discord.HTTPException:
-        pass
-
-
-async def close_app_thread(client: discord.Client, thread, embed: discord.Embed, text: str) -> None:
-    """После решения: итог в ветку, копия в Инвентариум, ветка закрывается и удаляется через час."""
-    if not isinstance(thread, discord.Thread) or thread.type != discord.ChannelType.private_thread:
-        return  # только личные ветки заявок
-    try:
-        await thread.send(f"{text}\n🔒 Ветка закроется через час.", allowed_mentions=discord.AllowedMentions.none())
-    except discord.HTTPException:
-        pass
-    data = _threads()
-    personal = data.get("personal", {})
-    for uid in [u for u, t in personal.items() if t == thread.id]:
-        personal.pop(uid)
-    _save_threads(data)
-    try:
-        from cogs.janitor import archive_card, later_channel
-        await archive_card(client, embed, "Заявка")
-        later_channel(thread.id, 3600)
-    except Exception:
-        log.exception("Архив заявки")
-    try:
-        await thread.edit(locked=True)
-    except discord.HTTPException:
-        pass
-
 
 async def ensure_forum_link(client: discord.Client, thread: discord.Thread) -> None:
     """В Форуме — закреплённое сообщение со ссылкой на ветку Регистратума."""
@@ -558,7 +482,6 @@ async def submit_application(
     except Exception:
         log.exception("Проверка чёрного списка не удалась")
     await delete_greeting(interaction.client, user.id)
-    await drop_personal_thread(interaction.client, user.id)  # приветственная ветка больше не нужна
 
     await interaction.followup.send(
         "🛡️ Готово — тебе выдана роль варденов." if auto else
@@ -758,8 +681,6 @@ class RejectModal(discord.ui.Modal, title="Отклонение заявки"):
             COLOR_REJECTED,
         )
         await self.message.edit(embed=embed, view=None)
-        await close_app_thread(interaction.client, self.message.channel, embed,
-                               f"❌ Заявка отклонена — {interaction.user.mention}. Причина: {reason}")
 
         delivered = False
         try:
@@ -816,7 +737,6 @@ class ReviewView(discord.ui.View):
             save_data(data)
             embed = set_status(interaction.message.embeds[0], "🚪 Заявитель покинул сервер", COLOR_REJECTED)
             await interaction.edit_original_response(embed=embed, view=None)
-            await close_app_thread(interaction.client, interaction.channel, embed, "🚪 Заявитель покинул сервер.")
             return
 
         kind = app.get("kind", "member")
@@ -863,8 +783,6 @@ class ReviewView(discord.ui.View):
 
         embed = set_status(interaction.message.embeds[0], status, COLOR_APPROVED)
         await interaction.edit_original_response(embed=embed, view=None)
-        await close_app_thread(interaction.client, interaction.channel, embed,
-                               f"✅ Заявка принята — {interaction.user.mention}. Ave, {member.mention}!")
         log.info("Заявка %s принята (%s)", applicant_id, interaction.user)
 
         if kind == "member":
@@ -954,9 +872,6 @@ class Registration(commands.Cog):
         """Человек ушёл с сервера — убираем его приветствие."""
         if member.guild.id == config.GUILD_ID:
             await delete_greeting(self.bot, member.id)
-            app = load_data().get(str(member.id))
-            if not app or app.get("status") != "pending":
-                await drop_personal_thread(self.bot, member.id)  # ушёл, не подав анкету — ветку убрать
 
     @app_commands.command(name="регистратум", description="Опубликовать панель подачи заявок в Регистратуме")
     @app_commands.default_permissions(administrator=True)

@@ -237,12 +237,6 @@ class ReportModal(discord.ui.Modal, title="Поручение выполнено
 
 # ---------- создание ----------
 
-def parse_deadline(text: str) -> Optional[int]:
-    """«23.11 21:00», «21:00», «через 2д» или просто «30.11» (до конца дня)."""
-    from cogs.operations import parse_start
-    from cogs.profiles import parse_until
-    return parse_start(text) or parse_until(text)
-
 
 class TaskForm(discord.ui.Modal, title="Новое поручение"):
     task_title = discord.ui.TextInput(label="Что сделать (коротко)", max_length=100,

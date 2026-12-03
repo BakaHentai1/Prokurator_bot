@@ -19,8 +19,6 @@ import config
 
 log = logging.getLogger("janitor")
 
-SHORT = 180          # простой ответ
-LONG = 14 * 60       # окно с кнопками
 QUEUE = config.DATA_DIR / "cleanup.json"
 CARD_KEEP = 6 * 3600  # закрытая карточка висит ещё 6 часов
 

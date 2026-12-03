@@ -22,7 +22,6 @@ from discord.ext import commands, tasks
 
 import config
 from cogs.consulate import archive, can_create, has_any, is_admin, officer_roles
-from cogs.operations import parse_start, tz_name
 
 log = logging.getLogger("edicts")
 

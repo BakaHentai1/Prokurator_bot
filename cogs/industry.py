@@ -7,7 +7,6 @@
 Данные — в data/prefecture.db (таблицы facilities, gatherings, gathering_people, resources).
 """
 import logging
-import re
 import sqlite3
 import time
 from typing import Optional
@@ -283,15 +282,6 @@ class FacButton(discord.ui.DynamicItem[discord.ui.Button], template=r"fac:(?P<fi
             await interaction.response.edit_message(embed=fac_embed(db.fac(f["id"])), view=None)
 
 
-def fac_view(f: dict) -> Optional[discord.ui.View]:
-    if f["status"] != "active":
-        return None
-    view = discord.ui.View(timeout=None)
-    view.add_item(FacButton(f["id"], "svc", "Обслужил", "⛽", discord.ButtonStyle.success))
-    view.add_item(FacButton(f["id"], "owner", None, "👤"))
-    view.add_item(FacButton(f["id"], "remove", None, "🗑️"))
-    return view
-
 
 class ServiceModal(discord.ui.Modal, title="Объект обслужен"):
     def __init__(self, f: dict, message: discord.Message) -> None:
@@ -334,53 +324,6 @@ class FacOwnerView(discord.ui.View):
         except discord.HTTPException:
             pass
 
-
-class FacilityForm(discord.ui.Modal, title="Новый объект Легиона"):
-    name = discord.ui.TextInput(label="Название", max_length=80, placeholder="Например: Нефтезавод «Север»")
-    kind = discord.ui.TextInput(label="Тип", max_length=60, required=False,
-                                placeholder="Фабрика, нефтезавод, генератор, MPF…")
-    place = discord.ui.TextInput(label="Где (гекс / регион)", max_length=100, required=False)
-    interval = discord.ui.TextInput(label="На сколько хватает топлива/обслуживания", max_length=20,
-                                    placeholder="Например: 12ч, 1д")
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        from cogs.consulate import parse_duration
-        if not is_officer(interaction.user):
-            await refuse(interaction, "офицеры")
-            return
-        seconds = parse_duration(self.interval.value)
-        if seconds is None:
-            await interaction.response.send_message("Не понял время. Примеры: `12ч`, `1д`, `8ч 30м`.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        fid = db.fac_create({"channel_id": interaction.channel.id, "name": self.name.value.strip(),
-                             "kind": self.kind.value.strip(), "place": self.place.value.strip(),
-                             "owner_id": interaction.user.id, "interval_s": seconds})
-        f = db.fac(fid)
-        try:
-            message = await interaction.channel.send(embed=fac_embed(f), view=fac_view(f),
-                                                     allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException as e:
-            db.fac_set(fid, status="removed")
-            await interaction.followup.send(f"Не удалось опубликовать: {e.text or e}", ephemeral=True)
-            return
-        db.fac_set(fid, message_id=message.id)
-        await interaction.followup.send(
-            f"✅ Объект №{fid} добавлен. Ответственный — вы; сменить можно кнопкой «👤 Ответственный».",
-            ephemeral=True)
-
-
-def fac_list_embed() -> discord.Embed:
-    items = db.fac_active()
-    now = time.time()
-    lines = []
-    for f in items[:25]:
-        mark = "🔴" if f["expires_at"] <= now else ("🟡" if f["expires_at"] - now <= FACILITY_WARN else "🟢")
-        place = f" · {f['place'][:40]}" if f["place"] else ""
-        lines.append(f"{mark} **№{f['id']} {f['name']}**{place} — <@{f['owner_id']}> · до <t:{f['expires_at']}:R> · "
-                     f"[открыть]({link(f)})")
-    return discord.Embed(title=f"🏭 Объекты Легиона: {len(items)}",
-                         description="\n".join(lines)[:4000] or "Объектов пока нет.", color=discord.Color.orange())
 
 
 async def fac_tick(client: discord.Client) -> None:

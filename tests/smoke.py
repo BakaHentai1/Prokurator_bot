@@ -1,0 +1,369 @@
+"""Автопроверки Прокуратора: python tests/smoke.py
+Запускать на компьютере разработчика (не на сервере). Discord не нужен — всё подделано."""
+import asyncio
+import os
+import shutil
+import sys
+import tempfile
+import traceback
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+os.environ.setdefault("DISCORD_TOKEN", "test")
+os.environ.setdefault("GUILD_ID", "1")
+
+import logging  # noqa: E402
+logging.disable(logging.CRITICAL)
+
+import discord  # noqa: E402
+import config  # noqa: E402
+
+TMP = Path(tempfile.mkdtemp(prefix="prok_"))
+config.DATA_DIR = TMP
+config.GUILD_ID = 1
+for name in ("FABRUM_ROLE_ID", "CENTURION_ROLE_ID", "LEGATE_ROLE_ID", "SENATE_ROLE_ID", "CONSUL_ROLE_ID",
+             "PRINCEPS_ROLE_ID", "MEMBER_ROLE_ID", "ALLY_ROLE_ID", "WARDEN_ROLE_ID", "NEWCOMER_ROLE_ID",
+             "SECRETARIUM_CHANNEL_ID", "OFFICER_WAREHOUSE_CHANNEL_ID", "SENATE_CHANNEL_ID", "AUDIT_CHANNEL_ID",
+             "FORMS_CHANNEL_ID", "REGISTRATUM_CHANNEL_ID"):
+    setattr(config, name, 0)
+config.REVIEWER_ROLE_IDS = []
+
+import fakes as F  # noqa: E402
+from fakes import Text, types as _t  # noqa: E402,F401
+import cogs.janitor as J  # noqa: E402
+import cogs.prefecture as P  # noqa: E402
+import cogs.warehouses as W  # noqa: E402
+import cogs.registration as RG  # noqa: E402
+import cogs.forum as FO  # noqa: E402
+import cogs.colosseum as C  # noqa: E402
+
+RESULTS = []
+
+
+def fresh() -> None:
+    """Чистые данные перед каждой проверкой."""
+    for p in TMP.iterdir():
+        shutil.rmtree(p) if p.is_dir() else p.unlink()
+    F.reset()
+    P.db = P.DB(P.DB_PATH)
+    W.db = W.DB(W.DB_PATH)
+    C.db = C.DB(C.DB_PATH)
+    for k in ("SECRETARIUM_CHANNEL_ID", "SENATE_CHANNEL_ID", "FABRUM_ROLE_ID", "LEGATE_ROLE_ID", "WARDEN_ROLE_ID",
+              "MEMBER_ROLE_ID", "ALLY_ROLE_ID", "NEWCOMER_ROLE_ID", "PRINCEPS_ROLE_ID", "CONSUL_ROLE_ID"):
+        setattr(config, k, 0)
+    F.Base.guild = types.SimpleNamespace(id=1, roles=[], default_role=types.SimpleNamespace(id=1))
+
+
+def check(name):
+    def deco(fn):
+        def run():
+            fresh()
+            try:
+                asyncio.run(fn())
+                RESULTS.append((name, None))
+            except Exception:
+                RESULTS.append((name, traceback.format_exc()))
+        run.__name__ = fn.__name__
+        CHECKS.append(run)
+        return fn
+    return deco
+
+
+CHECKS = []
+
+
+def new_order(status="new", author=1):
+    oid = P.db.create({"channel_id": 6, "warehouse_id": None, "comment": "", "deadline": None, "author_id": author,
+                       "items": "Танки", "destination": "Деды", "priority": "normal"})
+    if status != "new":
+        P.db.set(oid, status=status)
+    return oid
+
+
+def new_wh(category="general", name="Склад", owner=7):
+    return W.db.create({"name": name, "owner_id": owner, "region": "Деды", "coords": "", "password": "1",
+                        "purpose": "", "comment": "", "category": category}, owner)
+
+
+class Resp:
+    def __init__(self):
+        self.sent = []
+
+    def is_done(self):
+        return False
+
+    async def edit_message(self, **k):
+        self.sent.append(("edit", k))
+
+    async def send_message(self, *a, **k):
+        self.sent.append(("send", a))
+
+    async def send_modal(self, m):
+        self.sent.append(("modal", m))
+
+    async def defer(self, **k):
+        self.sent.append(("defer",))
+
+
+class Follow:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, t, **k):
+        self.sent.append(t)
+
+
+def inter(user, client, channel=None, message=None):
+    return types.SimpleNamespace(user=user, response=Resp(), followup=Follow(), client=client, channel=channel,
+                                 message=message, edit_original_response=lambda **k: asyncio.sleep(0))
+
+
+# ---------------- заказы ----------------
+
+@check("Заказ: принять → этапы из меню → выполнено → вернуть")
+async def t_orders():
+    async def noop(*a, **k):
+        pass
+    P.dm = noop
+    P.is_worker = lambda u: True
+    closed = []
+
+    async def fake_close(client, oid, status):
+        closed.append(status)
+    orig_close = P.close_order_thread
+    P.close_order_thread = fake_close
+    P.refresh_order_card = noop
+    P.schedule_orders_list = lambda *a: None
+    try:
+        oid = new_order()
+        w = types.SimpleNamespace(id=2, mention="@w", display_name="w", roles=[])
+        cl = F.client()
+        await P.on_order_button(inter(w, cl), oid, "take")
+        assert P.db.get(oid)["status"] == "taken", P.db.get(oid)["status"]
+        await P.on_order_button(inter(w, cl), oid, "toproduction")
+        assert P.db.get(oid)["status"] == "production"
+        await P.on_order_button(inter(w, cl), oid, "todelivered")
+        assert P.db.get(oid)["status"] == "delivered" and closed == ["delivered"]
+    finally:
+        P.close_order_thread = orig_close
+    view = P.order_view(P.db.get(oid))
+    assert view is None  # закрытый заказ — без кнопок
+    labels = [getattr(getattr(c, "item", c), "label", None) for c in P.order_view({"id": 1, "status": "taken"}).children]
+    assert "Закрыть заказ" in labels and "Принять" in labels
+
+
+@check("Заказ: список — одна строка на заказ")
+async def t_order_list():
+    new_order("production")
+    text = P.orders_embeds()[0].description
+    assert "№1" in text and "не взят" in text and "Деды" not in text, text
+
+
+@check("Префектура: сброс удаляет заказы и технику")
+async def t_reset():
+    new_order("production")
+    new_wh("vehicle", "Звезда")
+    new_wh("general", "Склад")
+
+    async def dw(client, user, wh):
+        W.db.conn.execute("DELETE FROM warehouses WHERE id = ?", (wh["id"],))
+    orig = W.delete_warehouse
+    W.delete_warehouse = dw
+    W.schedule_list = lambda *a, **k: None
+    P.schedule_orders_list = lambda *a: None
+    try:
+        text = await P.reset_orders(F.client(), types.SimpleNamespace(id=1, mention="@p"))
+    finally:
+        W.delete_warehouse = orig
+    assert "техники удалено — **1**" in text, text
+    assert [w["name"] for w in W.db.all()] == ["Склад"]
+    assert not P.db.open_orders()
+
+
+# ---------------- склады ----------------
+
+@check("Склад: общий → офицерский пересоздаёт закрытую ветку")
+async def t_wh_officer():
+    sec = Text("секретариум")
+    F.chans[sec.id] = sec
+    config.SECRETARIUM_CHANNEL_ID = sec.id
+    W.schedule_list = lambda *a, **k: None
+    cl = F.client()
+    wid = new_wh("general")
+    await W.publish_card(cl, wid)
+    W.db.update(wid, category="officer")
+    await W.publish_card(cl, wid)
+    kinds = [e[3] for e in F.log if e[0] == "create_thread"]
+    assert kinds[-1] == str(discord.ChannelType.private_thread), kinds
+
+
+@check("Склад: личный → офицерский зовёт офицеров")
+async def t_wh_personal_to_officer():
+    sec = Text("секретариум")
+    F.chans[sec.id] = sec
+    config.SECRETARIUM_CHANNEL_ID = sec.id
+    config.LEGATE_ROLE_ID = 52
+    W.schedule_list = lambda *a, **k: None
+    cl = F.client()
+    wid = new_wh("personal")
+    await W.publish_card(cl, wid)
+    old_tid = W.thread_id(wid)
+    W.db.update(wid, category="officer")
+    await W.publish_card(cl, wid)
+    await W.category_access(cl, "personal", wid, old_tid)
+    assert any("стал офицерским" in str(e) and "52" in str(e) for e in F.log), F.log
+
+
+@check("Склад: список по группам, срок перед владельцем")
+async def t_wh_list():
+    new_wh("officer", "А")
+    new_wh("general", "Б")
+    text = W.list_embeds(W.db.all(), "📋 Склады")[0].description
+    assert text.index("Общие") < text.index("Офицерские"), text
+    line = [x for x in text.splitlines() if "Б" in x][0]
+    assert line.index("<@7>") > line.index("удалится") if "удалится" in line else True
+
+
+@check("Склад: в «Изменить» нет «Техники»")
+async def t_wh_categories():
+    cats = W.allowed_categories(types.SimpleNamespace(id=7, roles=[]), None)
+    assert "vehicle" not in cats
+
+
+# ---------------- регистрация ----------------
+
+@check("Регистрация: варден — сразу, все роли сняты, карточка в Принципию")
+async def t_warden():
+    senate = Text("сенат")
+    F.chans[senate.id] = senate
+    config.SENATE_CHANNEL_ID = senate.id
+    config.WARDEN_ROLE_ID = 3
+
+    class Ro(discord.Role):
+        def __init__(s, i, p):
+            s.id, s._p, s.name = i, p, str(i)
+        position = property(lambda s: s._p)
+        managed = False
+        mention = property(lambda s: f"<@&{s.id}>")
+
+        def is_default(s):
+            return s.id == 0
+
+        def __lt__(s, o):
+            return s._p < o._p
+
+        def __eq__(s, o):
+            return getattr(o, "id", None) == s.id
+
+        def __hash__(s):
+            return s.id
+    ev, leg, war, botr = Ro(0, 0), Ro(1, 2), Ro(3, 1), Ro(99, 10)
+    g = types.SimpleNamespace(get_role=lambda i: {3: war}.get(i), me=types.SimpleNamespace(top_role=botr))
+    removed = []
+
+    class M(discord.Member):
+        def __init__(s):
+            s._r = [ev, leg]
+        roles = property(lambda s: s._r)
+        guild = property(lambda s: g)
+        id = 5
+        mention = "@u"
+        display_avatar = types.SimpleNamespace(url="u")
+
+        def __str__(s):
+            return "u"
+
+        async def remove_roles(s, *r, reason=None):
+            removed.extend(r)
+
+        async def add_roles(s, r, reason=None):
+            pass
+    import cogs.senate as S
+
+    async def al(*a):
+        pass
+    S.alert_application = al
+    i = inter(M(), F.client())
+    await RG.submit_application(i, "warden", "🛡️ Варден", [("Ник", "x", True)], "x")
+    assert RG.load_data()["5"]["status"] == "approved"
+    assert leg in removed
+    assert any(e[0] == "send" and "Новый варден" in e[2] for e in F.log), F.log
+
+
+@check("Регистрация: смена роли разрешена, своя — нет")
+async def t_role_change():
+    config.ALLY_ROLE_ID = 2
+    config.WARDEN_ROLE_ID = 3
+    u = types.SimpleNamespace(id=5, roles=[types.SimpleNamespace(id=2)])
+    assert not await RG.RegistrationView._can_apply(inter(u, None), "ally")
+    assert await RG.RegistrationView._can_apply(inter(u, None), "warden")
+
+
+# ---------------- прочее ----------------
+
+@check("Форум: напоминание раз в сутки")
+async def t_forum():
+    forum = Text("форум")
+    F.chans[forum.id] = forum
+    cl = types.SimpleNamespace(get_channel=F.get_channel, get_guild=lambda g: types.SimpleNamespace(text_channels=[forum]))
+    await FO.post_reminder(cl)
+    forum.last_message_id = 1
+    await FO.post_reminder(cl)
+    assert sum(1 for e in F.log if e[0] == "send") == 1
+
+
+@check("Колизей: карточка боя в Зал славы")
+async def t_hall():
+    col = Text("колизей")
+    F.chans[col.id] = col
+    C.db.set_meta("channel_id", str(col.id))
+    a = types.SimpleNamespace(id=1, display_name="A", display_avatar=types.SimpleNamespace(url="u"))
+    b = types.SimpleNamespace(id=2, display_name="B", display_avatar=types.SimpleNamespace(url="u"))
+    await C.post_fame(F.client(), C.fight_embed(a, b, 1, "A победил", None))
+    assert any(e[0] == "create_thread" and "Зал славы" in e[2] for e in F.log)
+
+
+LOAD_SCRIPT = """
+import asyncio, os, sys, logging
+sys.path.insert(0, {root!r})
+os.environ.setdefault("DISCORD_TOKEN", "test"); os.environ.setdefault("GUILD_ID", "1")
+logging.disable(logging.CRITICAL)
+import config
+from pathlib import Path
+config.DATA_DIR = Path({tmp!r})
+import discord
+from discord.ext import commands
+import bot as B
+async def main():
+    b = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+    for ext in B.EXTENSIONS:
+        await b.load_extension(ext)
+    print("OK", len(b.cogs), len(B.EXTENSIONS))
+asyncio.run(main())
+"""
+
+
+@check("Все модули загружаются в бота")
+async def t_load():
+    import subprocess
+    d = tempfile.mkdtemp(prefix="prok_load_")
+    r = subprocess.run([sys.executable, "-c", LOAD_SCRIPT.format(root=str(ROOT), tmp=d)],
+                       capture_output=True, text=True, timeout=120)
+    shutil.rmtree(d, ignore_errors=True)
+    assert r.returncode == 0 and "OK" in r.stdout, (r.stdout + r.stderr)[-2000:]
+
+
+if __name__ == "__main__":
+    for c in CHECKS:
+        c()
+    bad = [(n, e) for n, e in RESULTS if e]
+    for n, e in RESULTS:
+        print(("❌ " if e else "✅ ") + n)
+    for n, e in bad:
+        print(f"\n--- {n} ---\n{e}")
+    shutil.rmtree(TMP, ignore_errors=True)
+    print(f"\n{len(RESULTS) - len(bad)}/{len(RESULTS)} проверок пройдено")
+    sys.exit(1 if bad else 0)
