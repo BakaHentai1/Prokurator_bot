@@ -629,6 +629,20 @@ async def t_consulate_thread():
     assert prio_text("normal") == "🟢 Приоритет обычный" and prio_text("urgent") == "🔴 Приоритет наивысший"
 
 
+@check("Сенат: панель в закрытой ветке (Консул и выше), представления — в канал")
+async def t_senate_thread():
+    import cogs.panels as PN
+    chan = Text("сенат")
+    F.chans[chan.id] = chan
+    config.SENATE_CHANNEL_ID = chan.id
+    config.CONSUL_ROLE_ID, config.SENATE_ROLE_ID, config.LEGATE_ROLE_ID = 53, 54, 52
+    cl = F.client()
+    thread = await PN.ensure(cl, "senate")
+    assert thread is not None and PN.out_channel(thread) is chan
+    ping = [e for e in F.log if "панель Сената" in str(e)]
+    assert ping and "53" in str(ping) and "54" in str(ping) and "52" not in str(ping), ping
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess

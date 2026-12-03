@@ -264,11 +264,13 @@ class TaskForm(discord.ui.Modal, title="Новое поручение"):
         self.setup_view.done = True
         self.setup_view.stop()
         await interaction.response.edit_message(content="⏳ Публикую…", view=None)
-        tid = db.create(interaction.channel.id, self.task_title.value.strip(), self.details.value.strip(),
+        from cogs.panels import out_channel
+        target = out_channel(interaction.channel)
+        tid = db.create(target.id, self.task_title.value.strip(), self.details.value.strip(),
                         interaction.user.id, deadline, self.assignees)
         t = db.get(tid)
         try:
-            message = await interaction.channel.send(
+            message = await target.send(
                 content=" ".join(f"<@{u}>" for u in self.assignees), embed=task_embed(t), view=task_view(t),
                 allowed_mentions=discord.AllowedMentions(users=True))
         except discord.HTTPException as e:

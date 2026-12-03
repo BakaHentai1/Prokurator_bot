@@ -1,0 +1,190 @@
+"""Закрытые ветки с панелями управления: «🏛️ Панель Консулата», «🏛️ Панель Сената».
+
+Ветка — приватная, в неё зовут пингом нужные роли (пинг остаётся, иначе ветка пропадает из списка).
+Всё, что публикуют из ветки (голосования, эдикты, представления, поручения), уходит в сам канал.
+Состояние — data/panels.json: {ключ: {"thread", "msg", "pinged", "cleaned"}}.
+"""
+import asyncio
+import json
+import logging
+from typing import Optional
+
+import discord
+from discord.ext import commands, tasks
+
+import config
+
+log = logging.getLogger("panels")
+STATE_FILE = config.DATA_DIR / "panels.json"
+_locks: dict[str, asyncio.Lock] = {}
+
+
+def _spec(key: str) -> dict:
+    """Что за панель: канал, название ветки, содержимое, кого звать, по каким кнопкам узнать старую панель."""
+    if key == "consulate":
+        from cogs.compact import consulate_panel
+        from cogs.consulate import panel_embed
+        ids = [config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID, config.SENATE_ROLE_ID, config.LEGATE_ROLE_ID]
+        return {"channel": config.CONSULATE_CHANNEL_ID, "name": "🏛️ Панель Консулата", "title": "Консулата",
+                "embed": panel_embed, "view": lambda: consulate_panel()(), "roles": ids,
+                "old": {"cons:menu", "cons:poll", "cons:op"}}
+    if key == "senate":
+        from cogs.compact import senate_panel
+        from cogs.senate import panel_embed
+        ids = [config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID, config.CONSUL_ROLE_ID]  # от Консула и выше
+        return {"channel": config.SENATE_CHANNEL_ID, "name": "🏛️ Панель Сената", "title": "Сената",
+                "embed": panel_embed, "view": lambda: senate_panel()(), "roles": ids,
+                "old": {"sen:menu", "sen:dossier", "sen:blacklist"}}
+    raise KeyError(key)
+
+
+def _all() -> dict:
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if "consulate" not in data:  # перенос со старого файла
+        try:
+            data["consulate"] = json.loads((config.DATA_DIR / "consulate_panel.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    return data
+
+
+def _get(key: str) -> dict:
+    return dict(_all().get(key) or {})
+
+
+def _put(key: str, state: dict) -> None:
+    data = _all()
+    data[key] = state
+    STATE_FILE.parent.mkdir(exist_ok=True)
+    STATE_FILE.write_text(json.dumps(data), encoding="utf-8")
+
+
+def panel_thread_ids() -> set[int]:
+    return {s.get("thread") for s in _all().values() if isinstance(s, dict) and s.get("thread")}
+
+
+def out_channel(channel):
+    """Из ветки панели публикуем в сам канал."""
+    if isinstance(channel, discord.Thread) and channel.id in panel_thread_ids():
+        return channel.parent or channel
+    return channel
+
+
+def mentions(key: str) -> str:
+    return " ".join(f"<@&{i}>" for i in dict.fromkeys(_spec(key)["roles"]) if i)
+
+
+async def ensure(client: discord.Client, key: str, repost: bool = False) -> Optional[discord.Thread]:
+    lock = _locks.setdefault(key, asyncio.Lock())
+    async with lock:  # одновременно — одна проверка (иначе две ветки)
+        return await _ensure(client, key, repost)
+
+
+def _is_old(m: discord.Message, bot_id: int, ids: set[str]) -> bool:
+    have = {getattr(c, "custom_id", None) for row in m.components for c in getattr(row, "children", [])}
+    return m.author.id == bot_id and bool(have & ids)
+
+
+async def _drop_old(client: discord.Client, channel, spec: dict, keep_id: Optional[int]) -> None:
+    threads = {t.id: t for t in getattr(channel, "threads", [])}
+    try:
+        for t in await channel.guild.active_threads():
+            if t.parent_id == channel.id:
+                threads[t.id] = t
+    except (discord.HTTPException, AttributeError):
+        pass
+    for t in threads.values():
+        if t.id != keep_id and t.name == spec["name"] and t.owner_id == client.user.id:
+            try:
+                await t.delete()
+            except discord.HTTPException as e:
+                log.warning("Лишняя ветка «%s» не удалена: %s", spec["name"], e)
+    try:
+        seen = {m.id: m for m in await channel.pins()}
+        async for m in channel.history(limit=200):
+            seen[m.id] = m
+        for m in seen.values():
+            if _is_old(m, client.user.id, spec["old"]):
+                await m.delete()
+    except discord.HTTPException as e:
+        log.warning("Старая панель %s не удалена: %s", spec["title"], e)
+
+
+async def _ensure(client: discord.Client, key: str, repost: bool) -> Optional[discord.Thread]:
+    from cogs.janitor import edit_cached
+    from cogs.util import get_thread, ping_briefly
+    spec = _spec(key)
+    channel = client.get_channel(spec["channel"] or 0)
+    if channel is None:
+        return None
+    state = _get(key)
+    thread = await get_thread(client, state.get("thread"), unarchive=True)
+    try:
+        if thread is None:
+            thread = await channel.create_thread(name=spec["name"], auto_archive_duration=10080,
+                                                 type=discord.ChannelType.private_thread, invitable=False,
+                                                 reason=f"Панель {spec['title']}")
+            state = {"thread": thread.id}
+        if state.get("msg") and not repost:
+            try:
+                await edit_cached(thread.get_partial_message(state["msg"]), embed=spec["embed"](), view=spec["view"]())
+            except discord.NotFound:
+                state.pop("msg", None)
+        elif state.get("msg"):
+            try:
+                await thread.get_partial_message(state["msg"]).delete()
+            except discord.HTTPException:
+                pass
+            state.pop("msg", None)
+        if not state.get("msg"):
+            msg = await thread.send(embed=spec["embed"](), view=spec["view"]())
+            state["msg"] = msg.id
+            try:
+                await msg.pin(reason=f"Панель {spec['title']}")
+            except discord.HTTPException:
+                pass
+        _put(key, state)
+        if not state.get("pinged") and mentions(key):
+            if await ping_briefly(thread, f"🏛️ {mentions(key)} — здесь панель {spec['title']}."):
+                state["pinged"] = 1
+                _put(key, state)
+    except discord.HTTPException as e:
+        log.warning("Ветка панели %s: %s", spec["title"], e)
+        return thread
+    if not state.get("cleaned") or repost:
+        await _drop_old(client, channel, spec, thread.id if thread else None)
+        state["cleaned"] = 1
+        _put(key, state)
+    return thread
+
+
+class Panels(commands.Cog):
+    """Раз в 6 часов (и при запуске): ветки панелей на месте, не в архиве (иначе пропадают из списка)."""
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    async def cog_load(self) -> None:
+        self.keeper.start()
+
+    async def cog_unload(self) -> None:
+        self.keeper.cancel()
+
+    @tasks.loop(hours=6)
+    async def keeper(self) -> None:
+        for key in ("consulate", "senate"):
+            try:
+                await ensure(self.bot, key)
+            except Exception:
+                log.exception("Панель %s", key)
+
+    @keeper.before_loop
+    async def before_keeper(self) -> None:
+        await self.bot.wait_until_ready()
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Panels(bot))

@@ -143,127 +143,16 @@ def can_announce(member: discord.abc.User) -> bool:
     return can_create(member) or has_any(member, {config.LEGATE_ROLE_ID} - {0, None})
 
 
-# ---------- ветка «Панель Консулата» (закрытая, только высшее командование) ----------
-PANEL_FILE = config.DATA_DIR / "consulate_panel.json"   # {"thread": id, "msg": id, "pinged": 1}
-PANEL_THREAD_NAME = "🏛️ Панель Консулата"
-
-
-def _panel_state() -> dict:
-    try:
-        return json.loads(PANEL_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
-def _panel_save(state: dict) -> None:
-    PANEL_FILE.parent.mkdir(exist_ok=True)
-    PANEL_FILE.write_text(json.dumps(state), encoding="utf-8")
-
-
-def high_command_mentions() -> str:
-    ids = [config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID, config.SENATE_ROLE_ID, config.LEGATE_ROLE_ID]
-    return " ".join(f"<@&{i}>" for i in dict.fromkeys(ids) if i)
-
+# ---------- ветка «Панель Консулата» (закрытая, только высшее командование) — см. cogs/panels.py ----------
 
 def out_channel(channel):
-    """Куда публиковать голосования, эдикты, операции: из ветки панели — в сам канал Консулата."""
-    if isinstance(channel, discord.Thread) and channel.id == _panel_state().get("thread"):
-        return channel.parent or channel
-    return channel
-
-
-def _is_old_panel(m: discord.Message, bot_id: int) -> bool:
-    ids = {getattr(c, "custom_id", None) for row in m.components for c in getattr(row, "children", [])}
-    return m.author.id == bot_id and bool(ids & {"cons:menu", "cons:poll", "cons:op"})
-
-
-_panel_lock = None
+    from cogs.panels import out_channel as _out
+    return _out(channel)
 
 
 async def ensure_panel_thread(client: discord.Client, repost: bool = False) -> Optional[discord.Thread]:
-    import asyncio
-    global _panel_lock
-    if _panel_lock is None:
-        _panel_lock = asyncio.Lock()
-    async with _panel_lock:  # одновременно — только одна проверка (иначе две ветки)
-        return await _ensure_panel_thread(client, repost)
-
-
-async def _drop_old_panels(client: discord.Client, channel, keep_id: Optional[int]) -> None:
-    """Лишние ветки «Панель Консулата» и старая панель прямо в канале — удалить."""
-    threads = {t.id: t for t in getattr(channel, "threads", [])}
-    try:
-        for t in await channel.guild.active_threads():
-            if t.parent_id == channel.id:
-                threads[t.id] = t
-    except (discord.HTTPException, AttributeError):
-        pass
-    for t in threads.values():
-        if t.id != keep_id and t.name == PANEL_THREAD_NAME and t.owner_id == client.user.id:
-            try:
-                await t.delete()
-            except discord.HTTPException as e:
-                log.warning("Лишняя ветка панели Консулата не удалена: %s", e)
-    try:
-        seen = {m.id: m for m in await channel.pins()}
-        async for m in channel.history(limit=200):
-            seen[m.id] = m
-        for m in seen.values():
-            if _is_old_panel(m, client.user.id):
-                await m.delete()
-    except discord.HTTPException as e:
-        log.warning("Старая панель Консулата не удалена: %s", e)
-
-
-async def _ensure_panel_thread(client: discord.Client, repost: bool = False) -> Optional[discord.Thread]:
-    """Панель Консулата живёт в закрытой ветке канала Консулата; видят её Принцепс, Консулы, Сенат и Легаты
-    (их зовёт пинг ролей — он остаётся в ветке). Старая панель в самом канале удаляется."""
-    from cogs.compact import consulate_panel
-    from cogs.janitor import edit_cached
-    from cogs.util import get_thread, ping_briefly
-    channel = client.get_channel(config.CONSULATE_CHANNEL_ID or 0)
-    if channel is None:
-        return None
-    state = _panel_state()
-    thread = await get_thread(client, state.get("thread"), unarchive=True)
-    try:
-        if thread is None:
-            thread = await channel.create_thread(name=PANEL_THREAD_NAME, auto_archive_duration=10080,
-                                                 type=discord.ChannelType.private_thread, invitable=False,
-                                                 reason="Панель Консулата")
-            state = {"thread": thread.id}
-        if state.get("msg") and not repost:
-            try:
-                await edit_cached(thread.get_partial_message(state["msg"]), embed=panel_embed(),
-                                  view=consulate_panel()())
-            except discord.NotFound:
-                state.pop("msg", None)
-        elif state.get("msg"):
-            try:
-                await thread.get_partial_message(state["msg"]).delete()
-            except discord.HTTPException:
-                pass
-            state.pop("msg", None)
-        if not state.get("msg"):
-            msg = await thread.send(embed=panel_embed(), view=consulate_panel()())
-            state["msg"] = msg.id
-            try:
-                await msg.pin(reason="Панель Консулата")
-            except discord.HTTPException:
-                pass
-        _panel_save(state)
-        if not state.get("pinged") and high_command_mentions():
-            if await ping_briefly(thread, f"🏛️ {high_command_mentions()} — здесь панель Консулата."):
-                state["pinged"] = 1
-                _panel_save(state)
-    except discord.HTTPException as e:
-        log.warning("Ветка панели Консулата: %s", e)
-        return thread
-    if not state.get("cleaned") or repost:
-        await _drop_old_panels(client, channel, thread.id if thread else None)
-        state["cleaned"] = 1
-        _panel_save(state)
-    return thread
+    from cogs.panels import ensure
+    return await ensure(client, "consulate", repost)
 
 
 def can_vote(member: discord.abc.User, poll: dict) -> bool:
@@ -691,20 +580,9 @@ class Consulate(commands.Cog):
 
     async def cog_load(self) -> None:
         self.closer.start()
-        self.panel_keeper.start()
 
     async def cog_unload(self) -> None:
         self.closer.cancel()
-        self.panel_keeper.cancel()
-
-    @tasks.loop(hours=6)
-    async def panel_keeper(self) -> None:
-        """Ветка панели не уходит в архив (из архива она пропадает из списка слева)."""
-        await ensure_panel_thread(self.bot)
-
-    @panel_keeper.before_loop
-    async def before_panel_keeper(self) -> None:
-        await self.bot.wait_until_ready()
 
     @tasks.loop(minutes=1)
     async def closer(self) -> None:

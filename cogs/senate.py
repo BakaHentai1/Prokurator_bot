@@ -792,11 +792,13 @@ class PromoReasonModal(discord.ui.Modal, title="Представление к п
         st.done = True
         st.stop()
         await interaction.response.edit_message(content="⏳ Публикую…", view=None)
-        pid = db.promo_create(interaction.channel.id, st.rank_id, self.reason.value.strip(), interaction.user.id,
+        from cogs.panels import out_channel
+        target = out_channel(interaction.channel)
+        pid = db.promo_create(target.id, st.rank_id, self.reason.value.strip(), interaction.user.id,
                               sorted(st.candidates))
         p = db.promo(pid)
         try:
-            message = await interaction.channel.send(embed=promo_embed(p), view=promo_view(p),
+            message = await target.send(embed=promo_embed(p), view=promo_view(p),
                                                      allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException as e:
             db.promo_set(pid, status="rejected")
@@ -996,7 +998,7 @@ class Senate(commands.Cog):
     async def promotion_cmd(self, interaction: discord.Interaction) -> None:
         await start_promotion(interaction)
 
-    @app_commands.command(name="сенат", description="Опубликовать и закрепить панель Сената в этом канале")
+    @app_commands.command(name="сенат", description="Пересоздать панель Сената в её закрытой ветке")
     @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def post_panel(self, interaction: discord.Interaction) -> None:
@@ -1004,19 +1006,10 @@ class Senate(commands.Cog):
             await interaction.response.send_message("⛔ Недостаточно прав.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            from cogs.compact import senate_panel
-            message = await interaction.channel.send(embed=panel_embed(), view=senate_panel()())
-        except discord.HTTPException as e:
-            await interaction.followup.send(f"Не удалось опубликовать панель: {e.text or e}", ephemeral=True)
-            return
-        try:
-            await message.pin(reason="Панель Сената")
-            note = "и закреплена"
-        except discord.HTTPException:
-            note = "но закрепить не вышло: дайте боту право «Закреплять сообщения» или закрепите вручную"
-        await interaction.followup.send(f"✅ Панель опубликована {note}.", ephemeral=True)
-
+        from cogs.panels import ensure
+        thread = await ensure(self.bot, "senate", repost=True)
+        await interaction.followup.send(f"✅ Панель Сената: {thread.mention}" if thread else
+                                        "⚠️ Не нашёл канал Сената (SENATE_CHANNEL_ID).", ephemeral=True)
 
 async def setup(bot: commands.Bot) -> None:
     global db
