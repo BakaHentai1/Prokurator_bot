@@ -101,7 +101,7 @@ def prefecture_panel() -> type[MenuPanel]:
         extra_buttons = [
             ("Добавить технику", "🚜", "add_vehicle", "pref:veh"),
             ("Калькулятор", "🧮", "calculator", "pref:calc"),
-            ("Урон арты", "💥", "artillery", "pref:arty"),
+            ("Урон", "💥", "artillery", "pref:arty"),
             ("Не нажимать!!!", "⚠️", "reset_orders", "pref:reset"),
         ]
         options = []  # «Сбор на добычу» переехал в меню Консулата

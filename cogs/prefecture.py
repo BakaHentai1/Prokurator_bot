@@ -1193,9 +1193,9 @@ class PrefecturePanel(discord.ui.View):
         await interaction.response.send_modal(CalcModal())
 
     async def artillery(self, interaction: discord.Interaction) -> None:
-        """«💥 Урон арты» — сколько снарядов на постройку или технику."""
-        from cogs.artillery import ArtilleryModal
-        await interaction.response.send_modal(ArtilleryModal())
+        """«💥 Урон» — сколько попаданий любым оружием по любой цели (данные AedileBot)."""
+        from cogs.damage import DamageModal
+        await interaction.response.send_modal(DamageModal())
 
     @discord.ui.button(label="Новый заказ", emoji="➕", style=discord.ButtonStyle.success, custom_id="pref:new")
     async def new(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

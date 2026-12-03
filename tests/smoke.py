@@ -668,16 +668,19 @@ async def t_senate_thread():
     assert ping and "53" in str(ping) and "54" in str(ping) and "52" not in str(ping), ping
 
 
-@check("Урон арты: расчёт попаданий и кнопка в Префектуре")
-async def t_artillery():
-    import cogs.artillery as AR
+@check("Урон (данные Aedile): названия по-русски, попадания, бункер, кнопка в Префектуре")
+async def t_damage():
+    import cogs.damage as DM
     import cogs.compact as C
-    d = AR.calc("bunker3").description
-    assert "250мм Purity** — 787 за попадание → **5**" in d and "150мм** — 225" in d, d
-    assert "(4 × 2000)" in AR.calc("bunker2", pieces=4).description
-    assert len(AR.target_options()) <= 25
+    assert DM.resolve("пурити", "w").startswith("250mm") and DM.resolve("150мм", "w") == "150mm"
+    assert DM.resolve("траншея т3", "t") == "Trench (T3)" and DM.resolve("флуд", "t") == "Battle Tank Flood"
+    d = DM.answer("пурити", "бункер т3").description
+    assert "**5**" in d, d
+    b = DM.answer("сачел", "бункер т3 12 секций 2 пулемёта 1 гаубица")
+    assert "12 секц." in b.title and "Уничтожить сеть" in b.description, b.description
+    assert "Почти не берёт" in DM.answer("12.7", "флуд").description
     labels = [getattr(c, "label", "") for c in C.prefecture_panel()().children]
-    assert "Урон арты" in labels, labels
+    assert "Урон" in labels, labels
 
 
 @check("Все модули загружаются в бота")
