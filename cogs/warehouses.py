@@ -895,7 +895,7 @@ class WarehouseForm(discord.ui.Modal):
             self.name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
         self.place = discord.ui.TextInput(label="Гекс / регион", max_length=120,
                                           placeholder="Например: Deadlands / Abandoned Ward (регион можно не писать)")
-        self.password = None if vehicle else discord.ui.TextInput(label="Пароль склада", max_length=64)
+        self.password = None if vehicle else discord.ui.TextInput(label="Пароль склада (до 6 символов)", max_length=6)
         self.created_ago = discord.ui.TextInput(
             label="Доступ обновлён … часов назад" if vehicle else "Создан в игре примерно … часов назад",
             placeholder="Пусто или 0 — только что. Например: 5 или 1,5", max_length=10, required=False)
@@ -983,7 +983,7 @@ def parse_hours_ago(text: str) -> Optional[float]:
 
 
 class PasswordModal(discord.ui.Modal):
-    password = discord.ui.TextInput(label="Пароль склада", max_length=64)
+    password = discord.ui.TextInput(label="Пароль склада (до 6 символов)", max_length=6)
     created_ago = discord.ui.TextInput(
         label="Создан в игре примерно … часов назад",
         placeholder="Пусто или 0 — только что. Например: 5 или 1,5",
@@ -1085,7 +1085,8 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
         self.add_item(self.place)
         self.password = None
         if wh["category"] != "vehicle" and (member is None or can(member, wh, "set_password")):
-            self.password = discord.ui.TextInput(label="Пароль склада", max_length=64, default=wh["password"] or "")
+            self.password = discord.ui.TextInput(label="Пароль склада (до 6 символов)", max_length=6,
+                                                 default=(wh["password"] or "")[:6])
             self.add_item(self.password)
         self.owner = discord.ui.UserSelect(default_values=[discord.Object(id=wh["owner_id"])], required=True)
         self.add_item(discord.ui.Label(text="Владелец", component=self.owner))

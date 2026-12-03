@@ -38,12 +38,15 @@ async def drop_system_messages(channel, bot_id: int, limit: int = 5, kinds=SYSTE
 
 
 async def ping_briefly(where, text: str, seconds: int = 60, roles: bool = True, users: bool = False):
-    """Пинг, который сам удалится через seconds (пинг ролей в ветке добавляет людей в неё)."""
+    """Пинг ролей. В ветке он остаётся навсегда: пинг добавляет людей в ветку, и если его удалить,
+    ветка пропадает у них из списка слева. В обычном канале — удаляется через seconds."""
     try:
         msg = await where.send(text, allowed_mentions=discord.AllowedMentions(roles=roles, users=users))
     except discord.HTTPException as e:
         log.warning("Пинг не отправлен: %s", e)
         return None
+    if isinstance(where, discord.Thread):
+        return msg
     from cogs.janitor import later
     later(msg, seconds)
     return msg
