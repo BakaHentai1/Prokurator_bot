@@ -78,3 +78,23 @@ def officer(member) -> bool:
     """Офицеры (Центурион и выше) и администраторы."""
     from cogs.consulate import officer_roles
     return is_admin(member) or has_any(member, officer_roles())
+
+
+class SqlMixin:
+    """Общие методы баз: meta-значения и короткие запросы. Нужен self.conn и таблица meta(key, value)."""
+
+    def meta(self, key: str):
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
+        self.conn.commit()
+
+    def q(self, sql: str, args: tuple = ()) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(sql, args)]
+
+    def x(self, sql: str, args: tuple = ()) -> int:
+        cur = self.conn.execute(sql, args)
+        self.conn.commit()
+        return cur.lastrowid

@@ -25,7 +25,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from cogs.util import connect_db, drop_system_messages, get_thread
+from cogs.util import connect_db, drop_system_messages, get_thread, SqlMixin
 from cogs.consulate import can_create, has_any, is_admin, legion_roles
 from cogs.colosseum_quiz import QUESTIONS
 
@@ -46,7 +46,7 @@ TITLES = [(50, "👑 Легенда Колизея"), (30, "🦁 Примус п
 
 # ---------- база ----------
 
-class DB:
+class DB(SqlMixin):
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(exist_ok=True)
         self.conn = connect_db(path)
@@ -121,21 +121,6 @@ class DB:
         )
         self.conn.commit()
 
-    def meta(self, key: str) -> Optional[str]:
-        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-        return row[0] if row else None
-
-    def set_meta(self, key: str, value: str) -> None:
-        self.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
-        self.conn.commit()
-
-    def q(self, sql: str, args: tuple = ()) -> list[dict]:
-        return [dict(r) for r in self.conn.execute(sql, args)]
-
-    def x(self, sql: str, args: tuple = ()) -> int:
-        cur = self.conn.execute(sql, args)
-        self.conn.commit()
-        return cur.lastrowid
 
     def record(self, user_id: int) -> tuple[int, int, int]:
         wins = self.q("SELECT COUNT(*) AS n FROM duels WHERE winner_id = ?", (user_id,))[0]["n"]

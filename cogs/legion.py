@@ -25,7 +25,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
-from cogs.util import connect_db, officer as is_officer
+from cogs.util import connect_db, officer as is_officer, SqlMixin
 from cogs.consulate import has_any, is_admin, legion_roles
 
 log = logging.getLogger("legion")
@@ -83,7 +83,7 @@ DEFAULT_PATH = {  # звание → (дней в Легионе, операци
 
 # ---------- база ----------
 
-class DB:
+class DB(SqlMixin):
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(exist_ok=True)
         self.conn = connect_db(path)
@@ -152,22 +152,6 @@ class DB:
         for rank, (d, o, j) in DEFAULT_PATH.items():
             self.conn.execute("INSERT OR IGNORE INTO path VALUES (?, ?, ?, ?)", (rank, d, o, j))
         self.conn.commit()
-
-    def meta(self, key: str) -> Optional[str]:
-        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-        return row[0] if row else None
-
-    def set_meta(self, key: str, value: str) -> None:
-        self.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
-        self.conn.commit()
-
-    def q(self, sql: str, args: tuple = ()) -> list[dict]:
-        return [dict(r) for r in self.conn.execute(sql, args)]
-
-    def x(self, sql: str, args: tuple = ()) -> int:
-        cur = self.conn.execute(sql, args)
-        self.conn.commit()
-        return cur.lastrowid
 
 
 db: Optional[DB] = None
