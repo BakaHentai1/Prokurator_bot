@@ -21,6 +21,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from cogs.janitor import edit_cached
 from cogs.consulate import has_any, is_admin, officer_roles
 
 log = logging.getLogger("prefecture")
@@ -764,7 +765,7 @@ async def update_orders_list(client: discord.Client) -> None:
     row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     if row:
         try:
-            await channel.get_partial_message(int(row[0])).edit(embeds=embeds)
+            await edit_cached(channel.get_partial_message(int(row[0])), embeds=embeds)
             return
         except discord.NotFound:
             pass
@@ -1238,7 +1239,7 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
                 await thread.edit(archived=False)
             prow = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_msg'").fetchone()
             if prow:
-                await thread.get_partial_message(int(prow[0])).edit(embed=panel_embed(), view=prefecture_panel()())
+                await edit_cached(thread.get_partial_message(int(prow[0])), embed=panel_embed(), view=prefecture_panel()())
         except discord.HTTPException as e:
             log.warning("Ветка панели Префектуры: %s", e)
         if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'panel_link'").fetchone():

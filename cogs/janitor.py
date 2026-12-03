@@ -205,6 +205,60 @@ def _save(items: list[list[int]]) -> None:
         log.warning("Очередь уборки не сохранена: %s", e)
 
 
+
+# ---------- правка сообщения только если оно изменилось ----------
+EDIT_CACHE = config.DATA_DIR / "edit_cache.json"
+_edit_cache: dict | None = None
+
+
+def _payload_hash(kwargs: dict) -> str:
+    import hashlib
+    def norm(v):
+        if isinstance(v, discord.Embed):
+            return v.to_dict()
+        if isinstance(v, discord.ui.View):
+            return v.to_components()
+        if isinstance(v, (list, tuple)):
+            return [norm(x) for x in v]
+        if isinstance(v, discord.AllowedMentions):
+            return None
+        return v
+    data = {k: norm(v) for k, v in sorted(kwargs.items())}
+    return hashlib.sha1(json.dumps(data, sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest()
+
+
+async def edit_cached(message, **kwargs) -> bool:
+    """Править сообщение, только если содержимое изменилось (меньше запросов к Discord, меньше «rate limited»).
+    Только для сообщений, которые правятся ТОЛЬКО через эту функцию (списки, панели) — иначе кэш устареет.
+    Возвращает True, если правка была отправлена."""
+    global _edit_cache
+    if _edit_cache is None:
+        try:
+            _edit_cache = json.loads(EDIT_CACHE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _edit_cache = {}
+    channel = getattr(message, "channel", None)
+    key = f"{getattr(channel, 'id', 0)}:{message.id}"
+    digest = _payload_hash(kwargs)
+    if _edit_cache.get(key) == digest:
+        return False
+    try:
+        await message.edit(**kwargs)
+    except discord.NotFound:
+        _edit_cache.pop(key, None)
+        raise
+    _edit_cache[key] = digest
+    if len(_edit_cache) > 2000:  # не разрастаться
+        for k in list(_edit_cache)[:500]:
+            _edit_cache.pop(k, None)
+    try:
+        EDIT_CACHE.parent.mkdir(exist_ok=True)
+        EDIT_CACHE.write_text(json.dumps(_edit_cache), encoding="utf-8")
+    except OSError:
+        pass
+    return True
+
+
 def later(message: discord.Message | None, seconds: int) -> discord.Message | None:
     """Удалить сообщение в канале через seconds секунд (переживает перезапуск бота)."""
     if message is None:

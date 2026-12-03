@@ -26,6 +26,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from cogs.janitor import edit_cached
 
 log = logging.getLogger("warehouses")
 
@@ -860,7 +861,7 @@ async def update_lists(client: discord.Client) -> None:
         row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         if row:
             try:
-                await channel.get_partial_message(int(row[0])).edit(embeds=embeds)
+                await edit_cached(channel.get_partial_message(int(row[0])), embeds=embeds)
                 continue
             except discord.NotFound:
                 pass
@@ -2123,7 +2124,7 @@ class Warehouses(commands.Cog):
                 found = False
                 for m in await channel.pins():
                     if is_panel(m):
-                        await m.edit(embed=panel_embed(), view=panel_view())
+                        await edit_cached(m, embed=panel_embed(), view=panel_view())
                         found = True
                 if not found:  # панель открепили — найти и закрепить снова, иначе выложить новую
                     async for m in channel.history(limit=200):

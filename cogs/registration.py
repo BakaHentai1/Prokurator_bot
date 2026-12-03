@@ -20,6 +20,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
+from cogs.janitor import edit_cached
 
 log = logging.getLogger("registration")
 
@@ -312,7 +313,7 @@ async def ensure_forum_link(client: discord.Client, thread: discord.Thread) -> N
     data = _threads()
     if data.get("link"):
         try:
-            await forum.get_partial_message(data["link"]).edit(embed=embed, view=view)
+            await edit_cached(forum.get_partial_message(data["link"]), embed=embed, view=view)
             return
         except discord.NotFound:
             pass

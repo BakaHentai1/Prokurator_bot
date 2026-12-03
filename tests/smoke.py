@@ -326,6 +326,18 @@ async def t_hall():
     assert any(e[0] == "create_thread" and "Зал славы" in e[2] for e in F.log)
 
 
+@check("Правка без изменений не отправляется повторно")
+async def t_edit_cache():
+    ch = Text("канал")
+    m = await ch.send("x")
+    F.log.clear()
+    e = discord.Embed(title="Список")
+    assert await J.edit_cached(m, embeds=[e]) is True
+    assert await J.edit_cached(m, embeds=[discord.Embed(title="Список")]) is False
+    assert await J.edit_cached(m, embeds=[discord.Embed(title="Другой")]) is True
+    assert sum(1 for x in F.log if x[0] == "edit") == 2
+
+
 LOAD_SCRIPT = """
 import asyncio, os, sys, logging
 sys.path.insert(0, {root!r})
