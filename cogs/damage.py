@@ -53,9 +53,22 @@ RU_WEAPONS = [
     (r"торпед\w*", "moray torpedo"), (r"(?<![а-я])бт(?![а-я])", "75mm"),
 ]
 RU_TARGETS = [
+    (r"угл\w*\s*бункер\w*|бункер\w*\s*угл\w*", "bunker corner"), (r"рамп\w*|пандус\w*", "bunker ramp"),
     (r"бункер\w*\s*баз\w*|(?<![а-я])бб(?![а-я])", "bunker base"), (r"бункер\w*", "bunker square"),
     (r"транш\w*|окоп\w*", "trench"), (r"стен\w*", "wall"), (r"ворот\w*", "gate"),
-    (r"таун\s*-?\s*холл\w*|(?<![а-я])тх(?![а-я])|таунх\w*", "town base town centre"), (r"сейф\s*-?\s*хаус\w*", "safe house"),
+    (r"таун\s*-?\s*холл\w*|(?<![а-я])тх(?![а-я])|таунх\w*|ратуш\w*|мэри\w*|городск\w*\s*центр\w*|(?<![а-я])город\w*",
+     "town base town centre"), (r"почт\w*", "town base post office"), (r"школ\w*", "town base school"),
+    (r"сейф\s*-?\s*хаус\w*|безопасн\w*\s*дом\w*", "safe house"), (r"гарнизонн?\w*\s*дом\w*|дом\w*\s*гарнизон\w*", "garrison house medium"),
+    (r"шторм\s*-?\s*(?:кэнон|канон|пушк|ган)\w*", "storm cannon"), (r"радар\w*", "aerial interceptor array"),
+    (r"метеостанц\w*|погодн\w*", "weather station"), (r"подземн\w*\s*крепост\w*", "underground fortress"),
+    (r"гараж\w*", "garage"), (r"верф\w*", "shipyard"), (r"сух\w*\s*док\w*", "dry dock"),
+    (r"электростанц\w*|силов\w*\s*станц\w*", "power station"), (r"генератор\w*", "power plant"),
+    (r"завод\w*\s*материал\w*|материальн\w*", "materials factory"), (r"металлург\w*", "metalworks factory"),
+    (r"бетономеш\w*", "concrete mixer"), (r"нефтезавод\w*", "oil refinery"), (r"угольн\w*\s*завод\w*", "coal refinery"),
+    (r"боеприпасн\w*\s*завод\w*|патронн\w*\s*завод\w*", "ammunition factory"), (r"нефтевышк\w*|скважин\w*", "oil well"),
+    (r"форпост\w*|энкамп\w*", "forward base t1"), (r"(?<![а-я])пт\s*пушк\w*\s*стационар\w*|стационарн\w*\s*пт", "68mm anti-tank cannon emplaced"),
+    (r"колюч\w*", "barbed wire wall"), (r"контейнер\w*", "shipping container"), (r"ящик\w*\s*техник\w*", "vehicle crate"),
+    (r"ж\s*/?\s*д|рельс\w*|железн\w*\s*дорог\w*", "railway track"), (r"(?<![а-я])мин\w*\s*пол\w*", "abisme at-99 minefield"),
     (r"пулем[её]тн\w*\s*гарнизон\w*|гарнизон\w*\s*пулем[её]т\w*", "machine gun garrison"),
     (r"гаубичн\w*\s*гарнизон\w*|арт\w*\s*гарнизон\w*|хови\w*", "artillery garrison"),
     (r"пт\s*гарнизон\w*|(?<![а-я])атг(?![а-я])", "at gun garrison"), (r"стрелков\w*\s*гарнизон\w*|(?<![а-я])рг(?![а-я])", "rifle garrison"),
@@ -281,13 +294,17 @@ def parse_bunker(text: str) -> Optional[tuple[int, int, dict[str, int], Optional
 def answer(weapon_text: str, target_text: str) -> discord.Embed:
     weapon = resolve(weapon_text, "w")
     if weapon is None:
-        return discord.Embed(color=discord.Color.orange(), description=f"Не нашёл оружие «{weapon_text}».")
+        return discord.Embed(color=discord.Color.orange(), description=(
+            f"Не нашёл оружие «{weapon_text}».\nПримеры: 120мм, 150мм, пурити, фьюри, 68мм, рпг, сачел, миномёт, 40мм."))
     bunker = parse_bunker(target_text)
     if bunker:
         return bunker_embed(weapon, *bunker)
     target = resolve(target_text, "t")
     if target is None:
-        return discord.Embed(color=discord.Color.orange(), description=f"Не нашёл цель «{target_text}».")
+        tips = [c.name for c in _choices(target_text[:4], "t")[:5]]
+        return discord.Embed(color=discord.Color.orange(), description=(
+            f"Не нашёл цель «{target_text}».\nПримеры: траншея т3, бункер т2, таунхолл т3, стена т3, флуд, сильвер, эсминец."
+            + (f"\nПохожие: {', '.join(tips)}" if tips else "")))
     return kill_embed(weapon, target, tier_of(target_text))
 
 

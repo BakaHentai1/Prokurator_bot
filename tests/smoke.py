@@ -679,6 +679,8 @@ async def t_damage():
     b = DM.answer("сачел", "бункер т3 12 секций 2 пулемёта 1 гаубица")
     assert "12 секц." in b.title and "Уничтожить сеть" in b.description, b.description
     assert "Почти не берёт" in DM.answer("12.7", "флуд").description
+    assert DM.resolve("ратуша", "t") == "Town Base (Town Centre)" and DM.resolve("угловой бункер т3", "t") == "Bunker Corner (T3)"
+    assert "Т3:" in DM.answer("120 мм", "ратуша").description
     labels = [getattr(c, "label", "") for c in C.prefecture_panel()().children]
     assert "Урон" in labels, labels
 
