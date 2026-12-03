@@ -692,7 +692,7 @@ async def t_damage():
     m.weapon._value, m.target._value = "", ""
     seen = []
     orig = DM.kill_embed
-    DM.kill_embed = lambda w, t, tier=None: seen.append((w, t)) or orig(w, t, tier)
+    DM.kill_embed = lambda w, t, tier=None, vtier=1: seen.append((w, t)) or orig(w, t, tier, vtier)
     try:
         await m.on_submit(inter(types.SimpleNamespace(id=1, roles=[]), F.client()))
     finally:
@@ -706,7 +706,9 @@ async def t_damage():
     thread = await PN.ensure(F.client(), "damage")
     assert thread is not None and any("калькулятора урона" in str(e) and "52" in str(e) for e in F.log), F.log
     assert [c.custom_id for c in DM.DamagePanel().children] == ["dmg:pve", "dmg:pvp"]
-    assert DM.resolve("солдат", "t") == "Warden" and "бронежилете" in DM.answer("7.62", "солдат").description
+    assert "Т3: −20" in DM.kill_embed("68mm", "Silverhand - Mk. IV (SvH)", vtier=3).description
+    assert "не улучшают" in DM.kill_embed("68mm", "Battle Tank Flood", vtier=3).description
+    assert DM.resolve("палемон", "t") and len(DM.DamageModal("pvp").children) == 5
     for mode in ("pve", "pvp"):
         mm = DM.DamageModal(mode)
         assert len(mm.w_pick.options) <= 25 and len(mm.t_pick.options) <= 25 and mm.w_pick.options and mm.t_pick.options

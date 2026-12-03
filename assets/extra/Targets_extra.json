@@ -1,0 +1,5 @@
+{
+  "AF-e “Palaemon” (light submarine, devbranch)": {"Name": "AF-e “Palaemon”", "Additional Names": "palaemon;colonial light submarine;light sub;палемон", "Health": "1900", "Mitigation Type": "Tier1Ship", "Disable Level": "0.5", "ObjectType": "Vehicles", "Source": "foxhole.wiki.gg (devbranch)"},
+  "Type F - “Abyss Trawler” (light boat, devbranch)": {"Name": "Type F - “Abyss Trawler”", "Additional Names": "abyss trawler;trawler;colonial light boat;траулер", "Health": "1950", "Mitigation Type": "Tier1Ship", "Disable Level": "0.3", "ObjectType": "Vehicles", "Source": "foxhole.wiki.gg (devbranch)"},
+  "Lance-50 “Lampades” (devbranch)": {"Name": "Lance-50 “Lampades”", "Additional Names": "lampades;lance-50;лампадес", "Health": "6250", "Mitigation Type": "Tier2Tank", "Disable Level": "0.3", "ObjectType": "Vehicles", "Source": "foxhole.wiki.gg (devbranch)"}
+}

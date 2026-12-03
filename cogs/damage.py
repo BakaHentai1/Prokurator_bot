@@ -26,6 +26,12 @@ def _load(name: str) -> dict:
 
 TARGETS: dict = _load("Targets.json")
 WEAPONS: dict = _load("Weapons.json")
+EXTRA = ASSETS.parent / "extra"  # свои дополнения по вики (то, чего нет у Aedile): assets/extra
+for _name, _table in (("Targets_extra.json", TARGETS), ("Weapons_extra.json", WEAPONS)):
+    try:
+        _table.update(json.loads((EXTRA / _name).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
 DAMAGE: dict = _load("Damage.json")
 BUNKER: dict = _load("Bunker_piece.json")
 
@@ -53,7 +59,6 @@ RU_WEAPONS = [
     (r"торпед\w*", "quillback torpedo"), (r"(?<![а-я])бт(?![а-я])", "75mm"),
 ]
 RU_TARGETS = [
-    (r"солдат\w*|пехот\w*|игрок\w*|боец\w*|бойц\w*|вард(?:ен|ов|ен[аы])?(?![а-я])", "warden"),
     (r"малло\w*|малой", "mulloy lpc"), (r"кинг\s*спайр\w*|разведтанк\w*", "king spire"), (r"хайве\w*", "highwayman"),
     (r"чифт\w*", "silverhand chieftain"), (r"фальконер\w*", "balfour falconer"), (r"коллинз\w*", "collins cannon"),
     (r"блэкгард\w*", "ronan blackguard"), (r"блэкстил\w*|фрегат\w*", "blacksteele"), (r"накки", "nakki"),
@@ -248,8 +253,24 @@ def fmt(n: float) -> str:
     return f"{math.ceil(n):,}".replace(",", " ")
 
 
-def kill_embed(weapon: str, target: str, tier: Optional[int] = None) -> discord.Embed:
+VTIER = {0: (1.25, "прототип: +25 % урона"), 1: (1.0, ""), 2: (0.9, "Т2: −10 % урона"), 3: (0.8, "Т3: −20 % урона")}
+NO_UPGRADE = re.compile(r"battle tank|lance|flood|juggernaut|stain|ares|predator|lampades|^bms|bike|motorcycle|train",
+                        re.I)
+
+
+def upgradable(target: str) -> bool:
+    """Улучшать на Field Modification Center можно наземную технику и полевые орудия — кроме велосипедов,
+    боевых танков, супертанков и техники BMS (вики, Vehicle Tiers). Корабли и авиация — нет."""
+    t = TARGETS[target]
+    return (t.get("ObjectType") == "Vehicles" and t.get("Mitigation Type") in ("LightVehicle", "Tier1Tank", "Tier2Tank")
+            and not NO_UPGRADE.search(target) and not NO_UPGRADE.search(t.get("Name", "")))
+
+
+def kill_embed(weapon: str, target: str, tier: Optional[int] = None, vtier: int = 1) -> discord.Embed:
     w, t = WEAPONS[weapon], TARGETS[target]
+    mult, vnote = VTIER.get(vtier, VTIER[1]) if upgradable(target) else (1.0, "")
+    if vtier != 1 and not upgradable(target):
+        vnote = "ярус не меняется (эту технику не улучшают)"
     var = w["DamageType"] in VARIANCE
     health = float(t["Health"])
     lines = []
@@ -261,27 +282,26 @@ def kill_embed(weapon: str, target: str, tier: Optional[int] = None) -> discord.
         head = f"Прочность **{fmt(health)}** · гарнизон"
     else:
         armor = t["Mitigation Type"]
-        d = hit_damage(weapon, armor)
+        d = hit_damage(weapon, armor, mult)
         cut = 1 - d / float(w["Damage"]) if float(w["Damage"]) else 0
-        head = f"Прочность **{fmt(health)}** · {ARMOR_RU.get(armor, armor)}"
+        head = f"Прочность **{fmt(health)}** · {ARMOR_RU.get(armor, armor)}" + (f" · {vnote}" if vnote else "")
         if d <= 0 or cut >= 0.99:
             lines.append(f"❌ Почти не берёт: {fmt(max(d, 0))} урона за попадание (−{round(cut * 100)}%).")
         else:
-            lines.append(f"💥 {fmt(d)} за попадание ({fmt(float(w['Damage']))} − {round(cut * 100)}%)")
+            sign = f"− {round(cut * 100)}%" if cut >= 0 else f"+ {round(-cut * 100)}%"
+            lines.append(f"💥 {fmt(d)} за попадание ({fmt(float(w['Damage']))} {sign})")
             lines.append(f"☠️ Уничтожить: **{hits(health, d, var)}**")
-            if target in ("Warden", "Colonial") and w["DamageType"] == "LightKinetic":
-                lines.append(f"🦺 В бронежилете (−55 %, дальше 30 м): **{hits(health, d * 0.45, var)}**")
-                lines.append(f"🛡️ В кирасе (−80 %, дальше 30 м): **{hits(health, d * 0.2, var)}**")
             if t.get("ObjectType") == "Vehicles" and t.get("Disable Level") not in (None, "", "0"):
                 disable = health * (1.005 - float(t["Disable Level"]))
                 lines.append(f"🔧 Вывести из строя: **{hits(disable, d, var)}**")
-    name = "Солдат (пехота)" if target in ("Warden", "Colonial") else t.get("Name", target)
+    name = t.get("Name", target)
     e = discord.Embed(title=f"🎯 {name}", color=discord.Color.dark_red(),
                       description=f"Оружие: **{w.get('Name', weapon)}**\n{head}\n\n" + "\n".join(lines))
+    src = "вики (тестовый сервер)" if t.get("Source") or w.get("Source") else "AedileBot (AGPL-3.0)"
     if var:
-        e.set_footer(text="Разброс: снаряд может недобрать до 5 % урона. Данные — AedileBot (AGPL-3.0).")
+        e.set_footer(text=f"Разброс: снаряд может недобрать до 5 % урона. Данные — {src}.")
     else:
-        e.set_footer(text="Данные — AedileBot (AGPL-3.0).")
+        e.set_footer(text=f"Данные — {src}.")
     return e
 
 
@@ -363,7 +383,7 @@ def parse_bunker(text: str) -> Optional[tuple[int, int, dict[str, int], Optional
     return tier, max(1, min(size, 200)), mods, wet
 
 
-def answer(weapon_text: str, target_text: str) -> discord.Embed:
+def answer(weapon_text: str, target_text: str, vtier: int = 1) -> discord.Embed:
     weapon = weapon_text if weapon_text in WEAPONS else resolve(weapon_text, "w")
     if weapon is None:
         return discord.Embed(color=discord.Color.orange(), description=(
@@ -377,7 +397,7 @@ def answer(weapon_text: str, target_text: str) -> discord.Embed:
         return discord.Embed(color=discord.Color.orange(), description=(
             f"Не нашёл цель «{target_text}».\nПримеры: траншея т3, бункер т2, таунхолл т3, стена т3, флуд, сильвер, эсминец."
             + (f"\nПохожие: {', '.join(tips)}" if tips else "")))
-    return kill_embed(weapon, target, tier_of(target_text))
+    return kill_embed(weapon, target, tier_of(target_text), vtier)
 
 
 # Списки для выбора (подпись, запись Aedile). PvE — постройки, PvP — техника, корабли и пехота врага.
@@ -412,7 +432,7 @@ PVP_WEAPONS = [
     ("120мм", "120mm"), ("150мм", "150mm"),
 ]
 PVP_TARGETS = [
-    ("Солдат (пехота)", "Warden"), ("Флуд (БТ)", "Battle Tank Flood"), ("Предатор (супертанк)", "Cullen Predator Mk. III"),
+    ("Флуд (БТ)", "Battle Tank Flood"), ("Предатор (супертанк)", "Cullen Predator Mk. III"),
     ("Стейн (БТ-арта)", "Flood Mk. IX Stain"), ("Сильверхенд (МПТ)", "Silverhand - Mk. IV (SvH)"),
     ("Чифтен (МПТ-250)", "Silverhand Chieftain - Mk. VI (SvB)"), ("Аутло (крейсер)", "Gallagher Outlaw Mk. II (Cruiser)"),
     ("Хайвеймен (крейсер)", "Gallagher Highwayman Mk. III"), ("Девитт (ЛТ)", "Devitt Mark III (LT)"),
@@ -424,10 +444,11 @@ PVP_TARGETS = [
     ("Блэкгард (осадный катер)", "81f-f Ronan Blackguard"), ("Фрегат Blacksteele", "Blacksteele"),
     ("Подлодка Nakki", "Nakki Class Submarine"), ("Линкор Callahan", "Callahan Class Battleship"),
     ("Авианосец Mercy", "Mercy"), ("Фальконер 250мм", "Balfour Falconer 250mm"),
+    ("Кинг Галлант (30мм разведтанк)", "King Gallant Mk. II (30mm ST)"),
 ]
 QUICK_WEAPONS, QUICK_TARGETS = PVE_WEAPONS, PVE_TARGETS  # для старых ссылок
 MODES = {"pve": ("🏰 PvE — постройки", PVE_WEAPONS, PVE_TARGETS, "траншея т3 · ратуша т3 · бункер т3 12 секций 2 пулемёта"),
-         "pvp": ("⚔️ PvP — техника, корабли, пехота", PVP_WEAPONS, PVP_TARGETS, "флуд · сильвер · солдат · эсминец вардов")}
+         "pvp": ("⚔️ PvP — техника, корабли, авиация", PVP_WEAPONS, PVP_TARGETS, "флуд · сильвер · каллахан · фрегат")}
 
 
 def _quick(items: list, placeholder: str) -> discord.ui.Select:
@@ -453,6 +474,14 @@ class DamageModal(discord.ui.Modal):
         self.target = discord.ui.TextInput(label="…или впишите цель", max_length=100, required=False,
                                            placeholder=hint[:100])
         self.add_item(self.target)
+        self.vtier = None
+        if mode == "pvp":
+            self.vtier = discord.ui.Select(required=False, options=[
+                discord.SelectOption(label="Т1 — обычная", value="1", default=True),
+                discord.SelectOption(label="Т2 — улучшена (−10 % урона)", value="2"),
+                discord.SelectOption(label="Т3 — улучшена (−20 % урона)", value="3"),
+                discord.SelectOption(label="Прототип (+25 % урона)", value="0")])
+            self.add_item(discord.ui.Label(text="Ярус техники (Field Modification Center)", component=self.vtier))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         w_text = self.weapon.value.strip() or (self.weapons[int(self.w_pick.values[0])][1] if self.w_pick.values else "")
@@ -460,10 +489,11 @@ class DamageModal(discord.ui.Modal):
         if not w_text or not t_text:
             await interaction.response.send_message("Выберите или впишите и оружие, и цель.", ephemeral=True)
             return
+        vt = int(self.vtier.values[0]) if self.vtier is not None and self.vtier.values else 1
         if w_text in WEAPONS and t_text in TARGETS:
-            embed = kill_embed(w_text, t_text)
+            embed = kill_embed(w_text, t_text, vtier=vt)
         else:
-            embed = answer(w_text, t_text)
+            embed = answer(w_text, t_text, vt)
         await interaction.response.send_message(embed=embed, ephemeral=True, delete_after=600)
 
 
@@ -477,7 +507,7 @@ class DamagePanel(discord.ui.View):
     async def pve(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_modal(DamageModal("pve"))
 
-    @discord.ui.button(label="PvP — техника и пехота", emoji="⚔️", style=discord.ButtonStyle.danger,
+    @discord.ui.button(label="PvP — техника и корабли", emoji="⚔️", style=discord.ButtonStyle.danger,
                        custom_id="dmg:pvp")
     async def pvp(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_modal(DamageModal("pvp"))
@@ -489,7 +519,7 @@ ModeView = DamagePanel
 def mode_embed() -> discord.Embed:
     return discord.Embed(title="💥 Калькулятор урона", color=discord.Color.dark_red(), description=(
         "🏰 **PvE** — траншеи, бункеры, стены, ратуши, гарнизоны, заводы.\n"
-        "⚔️ **PvP** — танки, бронетехника, корабли и пехота Варденов.\n"
+        "⚔️ **PvP** — танки, бронетехника, корабли и авиация. Учитывается ярус техники (Т2 −10 %, Т3 −20 %).\n"
         "В окне — выбор из списка или своё название. Для бункерной сети: «бункер т3 12 секций 2 пулемёта»."))
 
 
@@ -512,14 +542,17 @@ def _choices(current: str, kind: str) -> list[app_commands.Choice]:
 
 class Damage(commands.Cog):
     @app_commands.command(name="урон", description="Сколько попаданий нужно: любое оружие по любой цели")
-    @app_commands.describe(оружие="150мм, пурити, рпг, 68мм, сачел…", цель="Траншея т3, флуд, таунхолл т3, бункер т2…")
-    async def damage(self, interaction: discord.Interaction, оружие: str, цель: str) -> None:
-        weapon = оружие if оружие in WEAPONS else оружие
-        target = цель if цель in TARGETS else цель
-        if weapon in WEAPONS and target in TARGETS:
-            embed = kill_embed(weapon, target, tier_of(цель))
+    @app_commands.describe(оружие="150мм, пурити, рпг, 68мм, сачел…", цель="Траншея т3, флуд, таунхолл т3, бункер т2…",
+                           ярус_техники="Улучшение техники на Field Modification Center")
+    @app_commands.choices(ярус_техники=[app_commands.Choice(name="Т1 — обычная", value=1),
+                                        app_commands.Choice(name="Т2 (−10 % урона)", value=2),
+                                        app_commands.Choice(name="Т3 (−20 % урона)", value=3),
+                                        app_commands.Choice(name="Прототип (+25 % урона)", value=0)])
+    async def damage(self, interaction: discord.Interaction, оружие: str, цель: str, ярус_техники: int = 1) -> None:
+        if оружие in WEAPONS and цель in TARGETS:
+            embed = kill_embed(оружие, цель, tier_of(цель), ярус_техники)
         else:
-            embed = answer(оружие, цель)
+            embed = answer(оружие, цель, ярус_техники)
         await interaction.response.send_message(embed=embed, ephemeral=True, delete_after=600)
 
     @damage.autocomplete("оружие")
