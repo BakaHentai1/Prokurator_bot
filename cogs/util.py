@@ -47,3 +47,34 @@ async def ping_briefly(where, text: str, seconds: int = 60, roles: bool = True, 
     from cogs.janitor import later
     later(msg, seconds)
     return msg
+
+
+def connect_db(path):
+    """SQLite с журналом WAL: быстрее пишет на телефоне и не блокирует чтение во время записи."""
+    import sqlite3
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+    except sqlite3.DatabaseError:
+        pass
+    return conn
+
+
+# ---------- права (общие для всех модулей) ----------
+
+def is_admin(member) -> bool:
+    """Администратор сервера или владелец."""
+    return isinstance(member, discord.Member) and (
+        member.guild_permissions.administrator or member.guild.owner_id == member.id
+    )
+
+
+def has_any(member, roles) -> bool:
+    return isinstance(member, discord.Member) and any(r.id in roles for r in member.roles)
+
+
+def officer(member) -> bool:
+    """Офицеры (Центурион и выше) и администраторы."""
+    from cogs.consulate import officer_roles
+    return is_admin(member) or has_any(member, officer_roles())

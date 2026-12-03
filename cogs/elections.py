@@ -24,6 +24,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from cogs.util import connect_db
 from cogs.consulate import AUDIENCES, archive, can_create, has_any, is_admin, legion_roles, officer_roles, parse_duration
 
 log = logging.getLogger("elections")
@@ -53,7 +54,7 @@ PHASES = {
 class DB:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        self.conn = connect_db(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             """

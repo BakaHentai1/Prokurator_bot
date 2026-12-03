@@ -30,7 +30,8 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
-from cogs.consulate import can_create, has_any, is_admin, officer_roles
+from cogs.util import connect_db, officer as is_officer
+from cogs.consulate import can_create, has_any, is_admin
 
 log = logging.getLogger("senate")
 
@@ -43,7 +44,7 @@ WARN_ALERT = 3  # после стольких действующих выгов�
 class DB:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        self.conn = connect_db(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             """
@@ -196,10 +197,6 @@ db: Optional[DB] = None
 def _role(member: discord.abc.User, role_id: int) -> bool:
     return bool(role_id) and has_any(member, {role_id})
 
-
-def is_officer(member: discord.abc.User) -> bool:
-    """Смотреть: Центурион и выше (и администраторы)."""
-    return is_admin(member) or has_any(member, officer_roles())
 
 
 def is_command(member: discord.abc.User) -> bool:

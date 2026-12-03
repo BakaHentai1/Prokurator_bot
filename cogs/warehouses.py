@@ -26,7 +26,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from cogs.util import drop_system_messages, get_thread as _get_thread, ping_briefly
+from cogs.util import connect_db, drop_system_messages, get_thread as _get_thread, ping_briefly, is_admin
 from cogs.janitor import edit_cached
 
 log = logging.getLogger("warehouses")
@@ -101,7 +101,7 @@ def default_permissions() -> dict[str, list[int]]:
 class DB:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        self.conn = connect_db(path)
         self.conn.row_factory = sqlite3.Row
         self._migrate()
 
@@ -295,11 +295,6 @@ def can_see(member: discord.abc.User, wh: dict) -> bool:
         return is_owner(member, wh) or is_high(member)
     return wh["category"] != "officer" or is_owner(member, wh) or has(member, "officer")
 
-
-def is_admin(member: discord.abc.User) -> bool:
-    return isinstance(member, discord.Member) and (
-        member.guild_permissions.administrator or member.guild.owner_id == member.id
-    )
 
 
 def can(member: discord.abc.User, wh: dict, action: str) -> bool:

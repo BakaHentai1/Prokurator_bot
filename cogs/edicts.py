@@ -21,6 +21,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from cogs.util import connect_db
 from cogs.consulate import archive, can_create, has_any, is_admin, officer_roles
 
 log = logging.getLogger("edicts")
@@ -39,7 +40,7 @@ PINGS = {
 class DB:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        self.conn = connect_db(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             """

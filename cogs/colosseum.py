@@ -25,7 +25,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from cogs.util import drop_system_messages, get_thread
+from cogs.util import connect_db, drop_system_messages, get_thread
 from cogs.consulate import can_create, has_any, is_admin, legion_roles
 from cogs.colosseum_quiz import QUESTIONS
 
@@ -49,7 +49,7 @@ TITLES = [(50, "👑 Легенда Колизея"), (30, "🦁 Примус п
 class DB:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        self.conn = connect_db(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             """

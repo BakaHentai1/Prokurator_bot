@@ -23,6 +23,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from cogs.util import connect_db, has_any, is_admin
 
 log = logging.getLogger("consulate")
 
@@ -37,7 +38,7 @@ MAX_DAYS = 14
 class DB:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        self.conn = connect_db(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             """
@@ -130,15 +131,6 @@ def officer_roles() -> set[int]:
     ids = {config.PRINCEPS_ROLE_ID, *config.REVIEWER_ROLE_IDS}
     return {i for i in ids if i}
 
-
-def is_admin(member: discord.abc.User) -> bool:
-    return isinstance(member, discord.Member) and (
-        member.guild_permissions.administrator or member.guild.owner_id == member.id
-    )
-
-
-def has_any(member: discord.abc.User, roles: set[int]) -> bool:
-    return isinstance(member, discord.Member) and any(r.id in roles for r in member.roles)
 
 
 def can_create(member: discord.abc.User) -> bool:

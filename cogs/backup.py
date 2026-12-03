@@ -45,7 +45,7 @@ def build_archive() -> tuple[io.BytesIO, list[str]]:
     names = []
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(config.DATA_DIR.glob("*")):
-            if not path.is_file() or path.name == STATE_FILE.name:
+            if not path.is_file() or path.name == STATE_FILE.name or path.name.endswith(("-wal", "-shm")):
                 continue
             if path.suffix == ".db":
                 # Копия через backup API — целая, даже если бот сейчас пишет в базу

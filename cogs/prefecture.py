@@ -21,7 +21,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from cogs.util import drop_system_messages, get_thread, ping_briefly
+from cogs.util import connect_db, drop_system_messages, get_thread, ping_briefly
 from cogs.janitor import edit_cached
 from cogs.consulate import has_any, is_admin, officer_roles
 
@@ -50,7 +50,7 @@ OPEN = ("new", "taken", "production", "shipped")
 class DB:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        self.conn = connect_db(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             """

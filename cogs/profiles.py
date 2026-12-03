@@ -25,6 +25,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from cogs.util import connect_db, officer as is_officer
 
 log = logging.getLogger("profiles")
 
@@ -47,7 +48,7 @@ AWARDS = {
 class DB:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        self.conn = connect_db(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             """
@@ -229,10 +230,6 @@ def can_award(member: discord.abc.User) -> bool:
     from cogs.operations import can_create_op  # Принцепс, Консулы, Сенат, Легаты
     return can_create_op(member)
 
-
-def is_officer(member: discord.abc.User) -> bool:
-    from cogs.consulate import has_any, is_admin, officer_roles
-    return is_admin(member) or has_any(member, officer_roles())
 
 
 # ---------- звания ----------
