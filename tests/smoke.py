@@ -247,6 +247,10 @@ async def t_calc():
     c = CA.report("5 мешков с бетоном, 3 AM IV, 500 л бензина").description
     assert "100 компонентов" in c and "Бетон" in c and "350 л нефти" not in c and "Сырьё на всё" in c, c
     assert CA.parse("20 мешков с песком")[0] == [("sandbag", 20)]
+    assert CA.parse("1.5к биматов, 1к труб, 5 пцматов, 10 конкрита, 10 фляшек, 2 мпт, жук")[0] == [
+        ("m:bmats", 1500), ("m:rmats", 1000), ("m:pcmats", 5), ("m:concrete", 10), ("msupp", 10),
+        ("v:falchion", 2), ("v:scorpion", 1)]
+    assert CA.parse("300 ематов, 50 хематов, 5 балок")[0] == [("m:emats", 300), ("m:hemats", 50), ("beam", 5)]
 
 
 @check("Заказ: отказ последнего исполнителя → «Ждёт выполнения»")
