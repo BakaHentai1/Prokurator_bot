@@ -177,7 +177,45 @@ def _is_old_panel(m: discord.Message, bot_id: int) -> bool:
     return m.author.id == bot_id and bool(ids & {"cons:menu", "cons:poll", "cons:op"})
 
 
+_panel_lock = None
+
+
 async def ensure_panel_thread(client: discord.Client, repost: bool = False) -> Optional[discord.Thread]:
+    import asyncio
+    global _panel_lock
+    if _panel_lock is None:
+        _panel_lock = asyncio.Lock()
+    async with _panel_lock:  # одновременно — только одна проверка (иначе две ветки)
+        return await _ensure_panel_thread(client, repost)
+
+
+async def _drop_old_panels(client: discord.Client, channel, keep_id: Optional[int]) -> None:
+    """Лишние ветки «Панель Консулата» и старая панель прямо в канале — удалить."""
+    threads = {t.id: t for t in getattr(channel, "threads", [])}
+    try:
+        for t in await channel.guild.active_threads():
+            if t.parent_id == channel.id:
+                threads[t.id] = t
+    except (discord.HTTPException, AttributeError):
+        pass
+    for t in threads.values():
+        if t.id != keep_id and t.name == PANEL_THREAD_NAME and t.owner_id == client.user.id:
+            try:
+                await t.delete()
+            except discord.HTTPException as e:
+                log.warning("Лишняя ветка панели Консулата не удалена: %s", e)
+    try:
+        seen = {m.id: m for m in await channel.pins()}
+        async for m in channel.history(limit=200):
+            seen[m.id] = m
+        for m in seen.values():
+            if _is_old_panel(m, client.user.id):
+                await m.delete()
+    except discord.HTTPException as e:
+        log.warning("Старая панель Консулата не удалена: %s", e)
+
+
+async def _ensure_panel_thread(client: discord.Client, repost: bool = False) -> Optional[discord.Thread]:
     """Панель Консулата живёт в закрытой ветке канала Консулата; видят её Принцепс, Консулы, Сенат и Легаты
     (их зовёт пинг ролей — он остаётся в ветке). Старая панель в самом канале удаляется."""
     from cogs.compact import consulate_panel
@@ -221,12 +259,10 @@ async def ensure_panel_thread(client: discord.Client, repost: bool = False) -> O
     except discord.HTTPException as e:
         log.warning("Ветка панели Консулата: %s", e)
         return thread
-    try:  # старая панель прямо в канале больше не нужна
-        for m in await channel.pins():
-            if _is_old_panel(m, client.user.id):
-                await m.delete()
-    except discord.HTTPException:
-        pass
+    if not state.get("cleaned") or repost:
+        await _drop_old_panels(client, channel, thread.id if thread else None)
+        state["cleaned"] = 1
+        _panel_save(state)
     return thread
 
 

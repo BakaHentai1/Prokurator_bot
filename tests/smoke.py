@@ -609,9 +609,11 @@ async def t_consulate_thread():
     config.CONSULATE_CHANNEL_ID = chan.id
     config.LEGATE_ROLE_ID, config.CONSUL_ROLE_ID = 52, 53
     cl = F.client()
-    thread = await CO.ensure_panel_thread(cl)
+    before = len([e for e in F.log if e[0] == "create_thread"])
+    thread, _ = await asyncio.gather(CO.ensure_panel_thread(cl), CO.ensure_panel_thread(cl))
     assert thread is not None
     kinds = [e[3] for e in F.log if e[0] == "create_thread"]
+    assert len(kinds) - before == 1, "две ветки панели"
     assert kinds[-1] == str(discord.ChannelType.private_thread), kinds
     assert any("панель Консулата" in str(e) and "52" in str(e) for e in F.log), F.log
     assert CO.out_channel(thread) is chan

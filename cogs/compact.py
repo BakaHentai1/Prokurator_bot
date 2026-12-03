@@ -108,18 +108,7 @@ def prefecture_panel() -> type[MenuPanel]:
 
 
 class Compact(commands.Cog):
-    def __init__(self, bot: commands.Bot) -> None:
-        self.bot = bot
-        self.done = False
-
-    @commands.Cog.listener()
-    async def on_ready(self) -> None:
-        """Панель Консулата — в своей закрытой ветке (создаётся/обновляется при запуске)."""
-        if self.done:
-            return
-        self.done = True
-        from cogs.consulate import ensure_panel_thread
-        await ensure_panel_thread(self.bot)
+    pass  # панель Консулата создаёт/обновляет Consulate.panel_keeper (cogs/consulate.py)
 
 
 async def setup(bot: commands.Bot) -> None:
@@ -128,4 +117,4 @@ async def setup(bot: commands.Bot) -> None:
             bot.add_view(factory()())
         except Exception:
             pass
-    await bot.add_cog(Compact(bot))
+    await bot.add_cog(Compact())
