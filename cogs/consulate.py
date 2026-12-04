@@ -138,9 +138,17 @@ def can_create(member: discord.abc.User) -> bool:
     return is_admin(member) or has_any(member, roles)
 
 
+def is_legate(member: discord.abc.User) -> bool:
+    if config.LEGATE_ROLE_ID:
+        return has_any(member, {config.LEGATE_ROLE_ID})
+    # LEGATE_ROLE_ID не задан в .env — узнаём роль по названию
+    return isinstance(member, discord.Member) and any(r.name.casefold().startswith("легат") for r in member.roles)
+
+
 def can_announce(member: discord.abc.User) -> bool:
-    """Объявления (эдикты): высшее командование — Принцепс, Консулы, Сенат и Легаты."""
-    return can_create(member) or has_any(member, {config.LEGATE_ROLE_ID} - {0, None})
+    """Объявления в Консулате: операции, сборы на добычу, голосования — командование и Легаты.
+    Эдикты и выборы — только Принцепс, Консулы, Сенат (can_create)."""
+    return can_create(member) or is_legate(member)
 
 
 # ---------- ветка «Панель Консулата» (закрытая, только высшее командование) — см. cogs/panels.py ----------
@@ -504,16 +512,16 @@ class ConsulatePanel(discord.ui.View):
         """Пункт меню «Сбор на добычу» (раньше был в Префектуре) — объявляют офицеры."""
         from cogs.industry import GatheringForm
         from cogs.prefecture import is_officer, no_rights
-        if not is_officer(interaction.user):
+        if not (is_officer(interaction.user) or can_announce(interaction.user)):
             await no_rights(interaction, "⛔ Сборы объявляют офицеры.")
             return
         await interaction.response.send_modal(GatheringForm())
 
     @discord.ui.button(label="Новое голосование", emoji="🗳️", style=discord.ButtonStyle.success, custom_id="cons:poll")
     async def new_poll(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not can_create(interaction.user):
+        if not can_announce(interaction.user):
             await interaction.response.send_message(
-                "⛔ Голосования создают Принцепс, Консулы и Сенат.", ephemeral=True
+                "⛔ Голосования создают Принцепс, Консулы, Сенат и Легаты.", ephemeral=True
             )
             return
         await interaction.response.send_modal(PollForm())
@@ -521,8 +529,8 @@ class ConsulatePanel(discord.ui.View):
     @discord.ui.button(label="Новый эдикт", emoji="📜", style=discord.ButtonStyle.secondary, custom_id="cons:edict")
     async def new_edict(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         from cogs.edicts import EdictForm  # модуль эдиктов загружается после этого
-        if not can_announce(interaction.user):
-            await interaction.response.send_message("⛔ Эдикты издают Принцепс, Консулы, Сенат и Легаты.",
+        if not can_create(interaction.user):
+            await interaction.response.send_message("⛔ Эдикты издают Принцепс, Консулы и Сенат.",
                                                     ephemeral=True)
             return
         await interaction.response.send_modal(EdictForm())
@@ -568,8 +576,8 @@ class ConsulatePanel(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ КОНСУЛАТ",
-        description="Операции, голосования, эдикты и выборы — в меню ниже.\n"
-                    "Создают: Принцепс, Консулы, Сенат (операции — и Легаты).",
+        description="Операции, сборы, голосования, эдикты и выборы — в меню ниже.\n"
+                    "Принцепс, Консулы, Сенат — всё. Легаты — операции, сборы на добычу и голосования.",
         color=discord.Color.dark_red(),
     )
 
@@ -611,9 +619,9 @@ class Consulate(commands.Cog):
     @app_commands.command(name="голосование", description="Создать голосование в этом канале")
     @app_commands.guild_only()
     async def new_poll(self, interaction: discord.Interaction) -> None:
-        if not can_create(interaction.user):
+        if not can_announce(interaction.user):
             await interaction.response.send_message(
-                "⛔ Голосования создают Принцепс, Консулы и Сенат.", ephemeral=True
+                "⛔ Голосования создают Принцепс, Консулы, Сенат и Легаты.", ephemeral=True
             )
             return
         await interaction.response.send_modal(PollForm())

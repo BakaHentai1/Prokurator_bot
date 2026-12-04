@@ -674,6 +674,52 @@ async def t_consulate_thread():
     assert prio_text("normal") == "🟢 Приоритет обычный" and prio_text("urgent") == "🔴 Приоритет наивысший"
 
 
+@check("Консулат: Легат — только операция, сбор на добычу и голосование; новые Легаты попадают в ветку")
+async def t_legate():
+    import cogs.consulate as CO
+    import cogs.panels as PN
+    import cogs.prefecture as PR
+    config.LEGATE_ROLE_ID, config.CONSUL_ROLE_ID, config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID = 52, 53, 50, 54
+    role = lambda i, name="": types.SimpleNamespace(id=i, name=name)
+    legate = types.SimpleNamespace(id=7, bot=False, roles=[role(52, "Легат")])
+    pleb = types.SimpleNamespace(id=8, bot=False, roles=[role(1, "Плебей")])
+    orig = (CO.has_any, PR.has_any, CO.is_admin, PR.is_admin)
+    fake_has = lambda m, roles: any(r.id in roles for r in getattr(m, "roles", []))
+    CO.has_any = PR.has_any = fake_has
+    CO.is_admin = PR.is_admin = lambda m: False
+    try:
+        assert CO.can_announce(legate) and not CO.can_create(legate) and not CO.can_announce(pleb)
+        panel = CO.ConsulatePanel()
+        got = {}
+        for name in ("new_op", "gathering", "new_poll", "new_edict", "new_election"):
+            r = Resp()
+            inter = types.SimpleNamespace(user=legate, response=r, channel=Text("консулат"))
+            fn = getattr(panel, name)
+            await (fn(inter) if name == "gathering" else fn.callback(inter))
+            got[name] = r.sent[0][0]
+        assert got == {"new_op": "modal", "gathering": "modal", "new_poll": "modal",
+                       "new_edict": "send", "new_election": "send"}, got
+        # без LEGATE_ROLE_ID в .env Легат узнаётся по названию роли
+        config.LEGATE_ROLE_ID = 0
+        CO.has_any = lambda m, roles: False
+        assert CO.is_legate(types.SimpleNamespace(roles=[role(99, "Легат")])) is False  # не discord.Member
+        config.LEGATE_ROLE_ID = 52
+        CO.has_any = fake_has
+        # выдали роль Легата — сразу в закрытую ветку панели, сняли — из ветки
+        th = F.Thread("🏛️ Панель Консулата", Text("консулат"))
+        F.chans[th.id] = th
+        removed = []
+        th.remove_user = lambda u: removed.append(u.id) or asyncio.sleep(0)
+        PN._put("consulate", {"thread": th.id, "msg": 1, "pinged": 1, "cleaned": 1})
+        cog = PN.Panels(F.client())
+        await cog.on_member_update(pleb, types.SimpleNamespace(id=8, bot=False, roles=[role(52, "Легат")]))
+        assert ("add_user", th.name, 8) in F.log
+        await cog.on_member_update(legate, types.SimpleNamespace(id=7, bot=False, roles=[]))
+        assert removed == [7]
+    finally:
+        CO.has_any, PR.has_any, CO.is_admin, PR.is_admin = orig
+
+
 @check("Сенат: панель в закрытой ветке (Консул и выше), представления — в канал")
 async def t_senate_thread():
     import cogs.panels as PN

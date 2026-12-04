@@ -25,7 +25,7 @@ from discord.ext import commands, tasks
 
 import config
 from cogs.util import connect_db
-from cogs.consulate import archive, can_create, has_any, is_admin, out_channel
+from cogs.consulate import archive, is_admin, out_channel
 
 log = logging.getLogger("operations")
 
@@ -155,7 +155,8 @@ def tz_name() -> str:
 
 def can_create_op(member: discord.abc.User) -> bool:
     """Операции объявляют Принцепс, Консулы, Сенат и Легаты (и администраторы)."""
-    return can_create(member) or (bool(config.LEGATE_ROLE_ID) and has_any(member, {config.LEGATE_ROLE_ID}))
+    from cogs.consulate import can_announce
+    return can_announce(member)
 
 
 # ---------- оформление ----------

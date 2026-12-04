@@ -102,6 +102,49 @@ def out_channel(channel):
     return channel
 
 
+KEYS = ("consulate", "senate", "damage", "clans")
+
+
+def allowed(key: str, member) -> bool:
+    """Кто должен быть в закрытой ветке панели: обладатели её ролей (Легаты — и по названию роли)."""
+    if getattr(member, "bot", False) or not hasattr(member, "roles"):
+        return False
+    roles = _spec(key)["roles"]
+    if any(r.id in roles for r in member.roles if r.id):
+        return True
+    if config.LEGATE_ROLE_ID in roles or (not config.LEGATE_ROLE_ID and key in ("consulate", "damage")):
+        from cogs.consulate import is_legate
+        return is_legate(member)
+    return False
+
+
+async def sync_members(client: discord.Client, key: str) -> tuple[int, int]:
+    """Новых обладателей ролей — в ветку, лишившихся роли — из ветки (администраторов не трогаем)."""
+    from cogs.util import get_thread, is_admin
+    thread = await get_thread(client, _get(key).get("thread"))
+    guild = getattr(thread, "guild", None)
+    if thread is None or guild is None or getattr(thread, "type", None) != discord.ChannelType.private_thread:
+        return 0, 0
+    inside = {m.id for m in await thread.fetch_members()}
+    added = removed = 0
+    for member in guild.members:
+        if member.id not in inside and allowed(key, member):
+            try:
+                await thread.add_user(member)
+                added += 1
+            except discord.HTTPException:
+                pass
+    for uid in inside:
+        member = guild.get_member(uid)
+        if member is not None and not member.bot and not is_admin(member) and not allowed(key, member):
+            try:
+                await thread.remove_user(member)
+                removed += 1
+            except discord.HTTPException:
+                pass
+    return added, removed
+
+
 def mentions(key: str) -> str:
     return " ".join(f"<@&{i}>" for i in dict.fromkeys(_spec(key)["roles"]) if i)
 
@@ -209,11 +252,33 @@ class Panels(commands.Cog):
 
     @tasks.loop(hours=6)
     async def keeper(self) -> None:
-        for key in ("consulate", "senate", "damage", "clans"):
+        for key in KEYS:
             try:
                 await ensure(self.bot, key)
+                await sync_members(self.bot, key)
             except Exception:
                 log.exception("Панель %s", key)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        """Выдали или сняли роль — сразу добавить в закрытые ветки панелей или убрать из них."""
+        if {r.id for r in before.roles} == {r.id for r in after.roles}:
+            return
+        from cogs.util import get_thread, is_admin
+        for key in KEYS:
+            was, now = allowed(key, before), allowed(key, after)
+            if was == now:
+                continue
+            thread = await get_thread(self.bot, _get(key).get("thread"))
+            if thread is None:
+                continue
+            try:
+                if now:
+                    await thread.add_user(after)
+                elif not is_admin(after):
+                    await thread.remove_user(after)
+            except discord.HTTPException as e:
+                log.warning("Ветка панели %s, %s: %s", key, after, e)
 
     @keeper.before_loop
     async def before_keeper(self) -> None:
