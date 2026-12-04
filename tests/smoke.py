@@ -504,15 +504,19 @@ async def t_forum():
     assert sum(1 for e in F.log if e[0] == "send") == 1
 
 
-@check("Колизей: карточка боя в Зал славы")
+@check("Колизей: ветка «Арена» — панель, топ-10, итоги боёв")
 async def t_hall():
     col = Text("колизей")
     F.chans[col.id] = col
     C.db.set_meta("channel_id", str(col.id))
+    cl = F.client()
     a = types.SimpleNamespace(id=1, display_name="A", display_avatar=types.SimpleNamespace(url="u"))
     b = types.SimpleNamespace(id=2, display_name="B", display_avatar=types.SimpleNamespace(url="u"))
-    await C.post_fame(F.client(), C.fight_embed(a, b, 1, "A победил", None))
-    assert any(e[0] == "create_thread" and "Зал славы" in e[2] for e in F.log)
+    await C.post_fame(cl, C.fight_embed(a, b, 1, "A победил", None))
+    assert any(e[0] == "create_thread" and "Арена Колизея" in e[2] for e in F.log), F.log
+    thread = await C.arena_thread(cl)
+    assert thread is not None and C.db.meta("arena_panel") and C.db.meta("arena_top")
+    assert "топ 10" in C.top_embed().title
 
 
 @check("Префектура: ветка панели создаётся, списки в ней")

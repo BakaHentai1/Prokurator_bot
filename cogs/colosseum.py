@@ -144,7 +144,13 @@ def title_for(wins: int) -> Optional[str]:
 
 def colosseum_channel(client: discord.Client) -> Optional[discord.TextChannel]:
     cid = db.meta("channel_id")
-    return client.get_channel(int(cid)) if cid else None
+    if cid:
+        return client.get_channel(int(cid))
+    guild = client.get_guild(config.GUILD_ID) if hasattr(client, "get_guild") else None
+    for c in getattr(guild, "text_channels", []):  # панель ещё не ставили — канал по названию
+        if "колизей" in c.name.casefold():
+            return c
+    return None
 
 
 def arena_parent(ch):
@@ -152,36 +158,92 @@ def arena_parent(ch):
     return ch.parent if isinstance(ch, discord.Thread) else ch
 
 
-HALL_NAME = "🏆 Зал славы"
+ARENA_NAME = "🏟️ Арена Колизея"
 
 
-async def hall_of_fame(client: discord.Client) -> Optional[discord.abc.Messageable]:
-    """Постоянная ветка «Зал славы» в Колизее — сюда всплывают карточки всех боёв."""
-    thread = await get_thread(client, db.meta("hall_thread"), unarchive=True)
-    if thread is not None:
-        return thread
+async def arena_thread(client: discord.Client, repost: bool = False) -> Optional[discord.abc.Messageable]:
+    """Ветка «🏟️ Арена Колизея»: сверху панель (дуэль и меню), под ней — топ-10 бойцов,
+    ниже всплывают итоги боёв и вопросы дня. Сам канал Колизея остаётся чатом для мемов и видео."""
+    from cogs.janitor import edit_cached
+    from cogs.util import ping_briefly
     channel = colosseum_channel(client)
     if channel is None:
         return None
+    thread = await get_thread(client, db.meta("arena_thread"), unarchive=True)
     try:
-        thread = await channel.create_thread(name=HALL_NAME, auto_archive_duration=10080,
-                                             type=discord.ChannelType.public_thread, reason="Зал славы")
-        await thread.send("🏆 **Зал славы Колизея** — здесь остаётся память о каждом бое и каждом чемпионе.")
+        if thread is None:
+            thread = await channel.create_thread(name=ARENA_NAME, auto_archive_duration=10080,
+                                                 type=discord.ChannelType.public_thread, reason="Арена Колизея")
+            db.set_meta("arena_thread", str(thread.id))
+            db.set_meta("arena_panel", "")
+            db.set_meta("arena_top", "")
+        for key, make in (("arena_panel", lambda: {"embed": panel_embed(), "view": ColosseumPanel()}),
+                          ("arena_top", lambda: {"embed": top_embed()})):
+            mid = db.meta(key)
+            if mid and repost:
+                try:
+                    await thread.get_partial_message(int(mid)).delete()
+                except discord.HTTPException:
+                    pass
+                mid = ""
+            if mid:
+                try:
+                    await edit_cached(thread.get_partial_message(int(mid)), **make())
+                    continue
+                except discord.NotFound:
+                    pass
+            msg = await thread.send(**make(), allowed_mentions=discord.AllowedMentions.none())
+            db.set_meta(key, str(msg.id))
+            if key == "arena_panel":
+                try:
+                    await msg.pin(reason="Панель Колизея")
+                except discord.HTTPException:
+                    pass
+        if db.meta("arena_pinged") != "1" and config.MEMBER_ROLE_ID:  # пинг остаётся — ветка видна у всех
+            if await ping_briefly(thread, f"🏟️ <@&{config.MEMBER_ROLE_ID}> — арена здесь: дуэли, турниры, рейтинг."):
+                db.set_meta("arena_pinged", "1")
     except discord.HTTPException as e:
-        log.warning("Зал славы не создан: %s", e)
-        return channel
-    db.set_meta("hall_thread", str(thread.id))
+        log.warning("Ветка арены: %s", e)
+        return thread or channel
+    if db.meta("arena_cleaned") != "1":  # старая панель прямо в канале больше не нужна
+        try:
+            for m in await channel.pins():
+                ids = {getattr(c, "custom_id", None) for row in m.components for c in getattr(row, "children", [])}
+                if m.author.id == client.user.id and ids & {"col:duel", "col:menu"}:
+                    await m.delete()
+        except discord.HTTPException:
+            pass
+        db.set_meta("arena_cleaned", "1")
     return thread
 
 
+async def arena_out(client: discord.Client) -> Optional[discord.abc.Messageable]:
+    """Куда писать итоги боёв: ветка арены, иначе канал Колизея."""
+    return await arena_thread(client) or colosseum_channel(client)
+
+
+async def update_top(client: discord.Client) -> None:
+    from cogs.janitor import edit_cached
+    thread = await get_thread(client, db.meta("arena_thread"))
+    mid = db.meta("arena_top")
+    if thread is None or not mid:
+        return
+    try:
+        await edit_cached(thread.get_partial_message(int(mid)), embed=top_embed())
+    except discord.HTTPException as e:
+        log.warning("Топ бойцов не обновился: %s", e)
+
+
 async def post_fame(client: discord.Client, embed: discord.Embed) -> None:
-    where = await hall_of_fame(client)
+    """Итог боя — в ветку арены; рейтинг под панелью обновляется."""
+    where = await arena_out(client)
     if where is None:
         return
     try:
         await where.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
     except discord.HTTPException as e:
-        log.warning("Карточка в Зал славы: %s", e)
+        log.warning("Итог боя в арену: %s", e)
+    await update_top(client)
 
 
 def fight_embed(a: discord.Member, b: discord.Member, winner: Optional[int], text: str,
@@ -452,7 +514,7 @@ class InviteView(discord.ui.View):
         busy.difference_update({self.a.id, self.b.id})
         db.x("INSERT INTO duels (a_id, b_id, result, ts) VALUES (?, ?, 'noshow', ?)",
              (self.a.id, self.b.id, int(time.time())))
-        channel = colosseum_channel(self.client) or self.thread.parent
+        channel = await arena_out(self.client) or self.thread.parent
         if channel:
             try:
                 from cogs.janitor import later
@@ -483,7 +545,7 @@ class InviteView(discord.ui.View):
         db.x("INSERT INTO duels (a_id, b_id, result, ts) VALUES (?, ?, 'declined', ?)",
              (self.a.id, self.b.id, int(time.time())))
         await interaction.response.edit_message(content="🏃 Вызов отклонён.", view=None)
-        channel = colosseum_channel(interaction.client) or self.thread.parent
+        channel = await arena_out(interaction.client) or self.thread.parent
         if channel:
             from cogs.janitor import later
             later(await channel.send(f"🏃 **{self.b.display_name}** струсил перед **{self.a.display_name}**. "
@@ -533,6 +595,25 @@ class ChallengeView(discord.ui.View):
 
 
 # ================= АРЕНА =================
+
+def top_embed() -> discord.Embed:
+    """Рейтинг под панелью арены: топ-10 по победам (обновляется после каждого боя)."""
+    rows = db.q("SELECT winner_id AS u, COUNT(*) AS w FROM duels WHERE result = 'win' "
+                "GROUP BY winner_id ORDER BY w DESC LIMIT 10")
+    medals = ["🥇", "🥈", "🥉"]
+    lines = []
+    for i, r in enumerate(rows):
+        wins, losses, _ = db.record(r["u"])
+        mark = medals[i] if i < 3 else f"**{i + 1}.**"
+        lines.append(f"{mark} <@{r['u']}> — **{wins}** побед / {losses} пораж. {title_for(wins) or ''}".rstrip())
+    e = discord.Embed(title="🏆 Рейтинг бойцов — топ 10", color=discord.Color.gold(),
+                      description="\n".join(lines) or "Арена пока пуста — брось первый вызов!")
+    champ = db.meta("champion")
+    if champ:
+        e.add_field(name="👑 Чемпион Арены", value=f"<@{champ}>", inline=False)
+    e.set_footer(text="Обновляется после каждого боя")
+    return e
+
 
 def arena_embed(viewer: discord.abc.User) -> discord.Embed:
     rows = db.q("SELECT winner_id AS u, COUNT(*) AS w FROM duels WHERE result = 'win' "
@@ -989,7 +1070,7 @@ async def drop_quizzes(client: discord.Client, older_than: int = 0) -> None:
 
 
 async def post_quiz(client: discord.Client) -> Optional[str]:
-    channel = colosseum_channel(client)
+    channel = await arena_out(client)
     if channel is None:
         return "Канал Колизея не известен — опубликуйте панель командой /колизей."
     await drop_quizzes(client)
@@ -1076,8 +1157,8 @@ class ColosseumPanel(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏟️ КОЛИЗЕЙ",
-        description="⚔️ Дуэль — бой в закрытой ветке, итог появится здесь.\n"
-                    "🧠 Вопрос дня — по команде /вопрос_дня. 🦁 Турниры и 🏆 Арена — в меню.",
+        description="⚔️ Дуэль — бой в закрытой ветке, итог появится ниже в этой ветке.\n"
+                    "🦁 Турниры, 🧠 знатоки и вопрос дня — в меню. Рейтинг бойцов — сразу под панелью.",
         color=discord.Color.dark_red(),
     )
 
@@ -1137,17 +1218,17 @@ class Colosseum(commands.Cog):
             return
         self._started = True
         if colosseum_channel(self.bot):
-            await hall_of_fame(self.bot)
+            await arena_thread(self.bot)
 
     @commands.Cog.listener()
     async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
-        if db.meta("hall_thread") == str(after.id) and after.archived and not after.locked:
+        if db.meta("arena_thread") == str(after.id) and after.archived and not after.locked:
             try:
                 await after.edit(archived=False)
             except discord.HTTPException:
                 pass
 
-    @app_commands.command(name="колизей", description="Опубликовать и закрепить панель Колизея в этом канале")
+    @app_commands.command(name="колизей", description="Панель Колизея — в ветку «Арена Колизея» этого канала")
     @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def post_panel(self, interaction: discord.Interaction) -> None:
@@ -1155,19 +1236,10 @@ class Colosseum(commands.Cog):
             await say(interaction, "⛔ Недостаточно прав.")
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            message = await interaction.channel.send(embed=panel_embed(), view=ColosseumPanel())
-        except discord.HTTPException as e:
-            await interaction.followup.send(f"Не удалось опубликовать панель: {e.text or e}", ephemeral=True)
-            return
-        db.set_meta("channel_id", str(interaction.channel.id))
-        try:
-            await message.pin(reason="Панель Колизея")
-            note = "и закреплена"
-        except discord.HTTPException:
-            note = "но закрепить не вышло — закрепите вручную"
-        await interaction.followup.send(f"✅ Панель опубликована {note}. Вопрос дня — командой /вопрос_дня.",
-                                        ephemeral=True)
+        db.set_meta("channel_id", str(arena_parent(interaction.channel).id))
+        where = await arena_thread(self.bot, repost=True)
+        await interaction.followup.send(f"✅ Арена Колизея: {where.mention}" if where else
+                                        "⚠️ Не удалось создать ветку арены.", ephemeral=True)
 
     @app_commands.command(name="вопрос_дня", description="Опубликовать вопрос дня сейчас (командование)")
     @app_commands.guild_only()
