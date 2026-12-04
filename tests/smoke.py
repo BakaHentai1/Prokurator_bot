@@ -714,6 +714,30 @@ async def t_damage():
         assert len(mm.w_pick.options) <= 25 and len(mm.t_pick.options) <= 25 and mm.w_pick.options and mm.t_pick.options
 
 
+@check("Кланы Колонии: закрытая ветка, таблица и карточка клана")
+async def t_clans():
+    import cogs.clans as CL
+    import cogs.panels as PN
+    chan = Text("🌍колония")
+    F.chans[chan.id] = chan
+    config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID = 70, 54
+    cl = F.client()
+    cl.get_guild = lambda gid: types.SimpleNamespace(text_channels=[chan])
+
+    async def fetch_invite(code, with_counts=True):
+        g = types.SimpleNamespace(name="Сервер клана", icon=None, banner=None, splash=None)
+        return types.SimpleNamespace(guild=g, approximate_member_count=321)
+    cl.fetch_invite = fetch_invite
+    thread = await PN.ensure(cl, "clans")
+    assert thread is not None and any("кланов Колонии" in str(e) and "54" in str(e) for e in F.log), F.log
+    m = CL.AddClanModal()
+    m.link._value, m.name._value, m.desc._value = "https://discord.gg/abc123", "", "Танкисты"
+    await m.on_submit(inter(types.SimpleNamespace(id=1, roles=[]), cl))
+    clans = CL.load()
+    assert clans and clans[-1]["name"] == "Сервер клана" and clans[-1]["members"] == 321 and clans[-1].get("msg")
+    assert "discord.gg/abc123" in CL.table_embed().description
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess

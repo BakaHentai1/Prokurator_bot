@@ -40,7 +40,21 @@ def _spec(key: str, client: Optional[discord.Client] = None) -> dict:
         ids = [config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID, config.CONSUL_ROLE_ID, config.LEGATE_ROLE_ID]
         return {"channel": legion_channel_id(client), "name": "💥 Калькулятор урона", "title": "калькулятора урона",
                 "embed": mode_embed, "view": DamagePanel, "roles": ids, "old": set()}
+    if key == "clans":  # в разработке: видят только Принцепс и Сенат
+        from cogs.clans import ClansPanel, table_embed
+        ids = [config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID]
+        return {"channel": channel_by_name(client, "колони"), "name": "🌍 Кланы Колонии", "title": "кланов Колонии",
+                "embed": table_embed, "view": ClansPanel, "roles": ids, "old": set()}
     raise KeyError(key)
+
+
+def channel_by_name(client: Optional[discord.Client], part: str) -> int:
+    guild = client.get_guild(config.GUILD_ID) if client else None
+    if guild is not None:
+        for c in guild.text_channels:
+            if part in c.name.casefold():
+                return c.id
+    return 0
 
 
 def legion_channel_id(client: Optional[discord.Client]) -> int:
@@ -190,7 +204,7 @@ class Panels(commands.Cog):
 
     @tasks.loop(hours=6)
     async def keeper(self) -> None:
-        for key in ("consulate", "senate", "damage"):
+        for key in ("consulate", "senate", "damage", "clans"):
             try:
                 await ensure(self.bot, key)
             except Exception:
