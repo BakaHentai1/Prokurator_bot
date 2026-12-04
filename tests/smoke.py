@@ -736,13 +736,23 @@ async def t_clans():
         return types.SimpleNamespace(guild=g, approximate_member_count=321)
     cl.fetch_invite = fetch_invite
     thread = await PN.ensure(cl, "clans")
-    assert thread is not None and any("кланов Колонии" in str(e) and "54" in str(e) for e in F.log), F.log
+    assert thread is not None and any("кланов и коалиций" in str(e) and "54" in str(e) for e in F.log), F.log
     m = CL.AddClanModal()
     m.link._value, m.name._value, m.desc._value = "https://discord.gg/abc123", "", "Танкисты"
     await m.on_submit(inter(types.SimpleNamespace(id=1, roles=[]), cl))
     clans = CL.load()
     assert clans and clans[-1]["name"] == "Сервер клана" and clans[-1]["members"] == 321 and clans[-1].get("msg")
     assert "discord.gg/abc123" in CL.table_embed().description
+
+    async def fetch_sigil(code, with_counts=True):
+        g = types.SimpleNamespace(id=CL.SIGIL_GUILD_ID, name="The Colonial Sigil", icon=None, banner=None, splash=None)
+        return types.SimpleNamespace(guild=g, approximate_member_count=13000)
+    cl.fetch_invite = fetch_sigil
+    assert await CL.ensure_sigil(cl)
+    clans = CL.load()
+    assert clans[0]["main"] and clans[0]["name"] == "The Colonial Sigil" and all(c.get("msg") for c in clans)
+    d = CL.table_embed().description
+    assert d.index("Главный сервер") < d.index("Colonial Sigil") < d.index("Сервер клана"), d
 
 
 @check("Все модули загружаются в бота")

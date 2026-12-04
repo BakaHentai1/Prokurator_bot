@@ -43,7 +43,7 @@ def _spec(key: str, client: Optional[discord.Client] = None) -> dict:
     if key == "clans":  # в разработке: видят только Принцепс и Сенат
         from cogs.clans import ClansPanel, table_embed
         ids = [config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID]
-        return {"channel": channel_by_name(client, "колони"), "name": "🌍 Кланы Колонии", "title": "кланов Колонии",
+        return {"channel": channel_by_name(client, "колони"), "name": "🌍 Кланы и коалиции", "title": "кланов и коалиций",
                 "embed": table_embed, "view": ClansPanel, "roles": ids, "old": set()}
     raise KeyError(key)
 
@@ -151,6 +151,11 @@ async def _ensure(client: discord.Client, key: str, repost: bool) -> Optional[di
         return None
     state = _get(key)
     thread = await get_thread(client, state.get("thread"), unarchive=True)
+    if thread is not None and thread.name != spec["name"]:
+        try:  # название поменялось — переименовать ветку
+            await thread.edit(name=spec["name"])
+        except discord.HTTPException:
+            pass
     try:
         if thread is None:
             thread = await channel.create_thread(name=spec["name"], auto_archive_duration=10080,

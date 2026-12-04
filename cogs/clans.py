@@ -1,4 +1,5 @@
-"""Ветка «🌍 Кланы Колонии» в канале «колония»: ссылки на Discord-серверы кланов.
+"""Ветка «🌍 Кланы и коалиции» в канале «колония»: ссылки на Discord-серверы кланов.
+Главный сервер фракции (The Colonial Sigil) всегда первый — и в таблице, и в карточках.
 
 Сверху — закреплённая таблица со всеми кланами (название-ссылка, участники, описание) и кнопки управления.
 Ниже — по сообщению на каждый клан: карточка с шапкой (баннер сервера) и приглашением, по которому Discord
@@ -19,14 +20,18 @@ from cogs.util import has_any, is_admin
 
 log = logging.getLogger("clans")
 FILE = config.DATA_DIR / "clans.json"
+SIGIL_GUILD_ID = 1016647837745946625          # The Colonial Sigil — главный сервер Колонии
+SIGIL_CODES = ("colonialsigil", "sigil", "thecolonialsigil", "colonial-sigil")
 INVITE_RE = re.compile(r"(?:https?://)?(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)/([A-Za-z0-9-]+)")
 
 
 def load() -> list[dict]:
+    """Кланы по порядку: главный сервер фракции — всегда первым."""
     try:
-        return json.loads(FILE.read_text(encoding="utf-8")).get("clans", [])
+        clans = json.loads(FILE.read_text(encoding="utf-8")).get("clans", [])
     except (OSError, ValueError):
         return []
+    return sorted(clans, key=lambda c: not c.get("main"))
 
 
 def save(clans: list[dict]) -> None:
@@ -38,28 +43,24 @@ def can_manage(member) -> bool:
     return is_admin(member) or has_any(member, {config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID} - {0, None})
 
 
+def _line(c: dict, prefix: str) -> str:
+    members = f" · 👥 {c['members']}" if c.get("members") else ""
+    desc = f"\n  ↳ {c['desc']}" if c.get("desc") else ""
+    return f"{prefix}[{c['name']}]({c['invite']}){members}{desc}"
+
+
 def table_embed() -> discord.Embed:
     clans = load()
-    lines = []
-    for i, c in enumerate(clans, 1):
-        members = f" · 👥 {c['members']}" if c.get("members") else ""
-        desc = f"\n  ↳ {c['desc']}" if c.get("desc") else ""
-        lines.append(f"**{i}.** [{c['name']}]({c['invite']}){members}{desc}")
-    e = discord.Embed(title="🌍 Кланы Колонии", color=discord.Color.dark_green(),
-                      description="\n".join(lines) or "Кланов пока нет — нажмите «➕ Добавить клан».")
-    e.set_footer(text=f"Кланов: {len(clans)} · нажмите на название — откроется приглашение · ниже карточки кланов")
-    return e
-
-
-def clan_embed(c: dict) -> discord.Embed:
-    e = discord.Embed(title=f"🛡️ {c['name']}", url=c["invite"], color=discord.Color.dark_green(),
-                      description=c.get("desc") or None)
-    if c.get("members"):
-        e.add_field(name="Участников", value=f"👥 {c['members']}")
-    if c.get("icon"):
-        e.set_thumbnail(url=c["icon"])
-    if c.get("banner"):
-        e.set_image(url=c["banner"])  # «шапка» сервера
+    main = [c for c in clans if c.get("main")]
+    rest = [c for c in clans if not c.get("main")]
+    parts = []
+    if main:
+        parts.append("⭐ **Главный сервер фракции**\n" + "\n".join(_line(c, "") for c in main))
+    if rest:
+        parts.append("🛡️ **Кланы и коалиции**\n" + "\n".join(_line(c, f"**{i}.** ") for i, c in enumerate(rest, 1)))
+    e = discord.Embed(title="🌍 Кланы и коалиции", color=discord.Color.dark_green(),
+                      description="\n\n".join(parts) or "Кланов пока нет — нажмите «➕ Добавить клан».")
+    e.set_footer(text=f"Кланов: {len(rest)} · нажмите на название — откроется приглашение · ниже — карточки серверов")
     return e
 
 
@@ -75,6 +76,7 @@ async def invite_info(client: discord.Client, link: str) -> Optional[dict]:
     g = inv.guild
     banner = getattr(g, "banner", None) or getattr(g, "splash", None)
     return {"invite": f"https://discord.gg/{m.group(1)}", "guild_name": getattr(g, "name", None),
+            "guild_id": getattr(g, "id", None),
             "icon": str(g.icon.url) if getattr(g, "icon", None) else None,
             "banner": str(banner.url) if banner else None,
             "members": inv.approximate_member_count}
@@ -85,11 +87,58 @@ async def refresh(client: discord.Client) -> Optional[discord.Thread]:
     return await ensure(client, "clans")
 
 
+async def repost_cards(client: discord.Client) -> None:
+    """Карточки заново по порядку (главный сервер — первым): старые удалить, новые отправить."""
+    thread = await refresh(client)
+    if thread is None:
+        return
+    clans = load()
+    for c in clans:
+        if c.get("msg"):
+            try:
+                await thread.get_partial_message(c["msg"]).delete()
+            except discord.HTTPException:
+                pass
+            c.pop("msg", None)
+    for c in clans:
+        try:
+            c["msg"] = (await thread.send(content=c["invite"])).id
+        except discord.HTTPException as e:
+            log.warning("Карточка клана не отправлена: %s", e)
+    save(clans)
+
+
+async def ensure_sigil(client: discord.Client) -> bool:
+    """Нет главного сервера — найти приглашение The Colonial Sigil (проверяем по ID сервера) и поставить первым."""
+    clans = load()
+    if any(c.get("main") for c in clans):
+        return False
+    for code in SIGIL_CODES:
+        info = await invite_info(client, f"https://discord.gg/{code}")
+        if info and info.get("guild_id") == SIGIL_GUILD_ID:
+            clans = [c for c in clans if c.get("guild_id") != SIGIL_GUILD_ID]
+            clans.insert(0, {"id": max([c["id"] for c in clans], default=0) + 1, "name": "The Colonial Sigil",
+                             "desc": "Главный сервер Колонии: кланы, помощь ветеранов, техи войны",
+                             "main": True, "added_at": int(time.time()), **info})
+            save(clans)
+            await repost_cards(client)
+            return True
+    log.info("Sigil: приглашение не найдено — добавьте его кнопкой «➕ Добавить клан» (Главный сервер: Да)")
+    return False
+
+
 class AddClanModal(discord.ui.Modal, title="Добавить клан"):
     link = discord.ui.TextInput(label="Ссылка-приглашение", max_length=100, placeholder="https://discord.gg/…")
     name = discord.ui.TextInput(label="Название клана (пусто — как у сервера)", max_length=60, required=False)
     desc = discord.ui.TextInput(label="Описание", style=discord.TextStyle.paragraph, max_length=300, required=False,
                                 placeholder="Танкисты, логистика, морской клан…")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.main = discord.ui.Select(required=False, options=[
+            discord.SelectOption(label="Нет — обычный клан или коалиция", value="0", default=True),
+            discord.SelectOption(label="Да — главный сервер фракции (всегда первым)", value="1", emoji="⭐")])
+        self.add_item(discord.ui.Label(text="Главный сервер фракции?", component=self.main))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -102,9 +151,19 @@ class AddClanModal(discord.ui.Modal, title="Добавить клан"):
         if any(c["invite"] == info["invite"] for c in clans):
             await interaction.followup.send("Этот клан уже в списке.", ephemeral=True)
             return
+        main = (self.main.values or ["0"])[0] == "1" or info.get("guild_id") == SIGIL_GUILD_ID
         clan = {"id": max([c["id"] for c in clans], default=0) + 1,
-                "name": self.name.value.strip() or info["guild_name"] or "Клан",
+                "name": self.name.value.strip() or info["guild_name"] or "Клан", "main": main,
                 "desc": self.desc.value.strip(), "added_by": interaction.user.id, "added_at": int(time.time()), **info}
+        if main:  # главный сервер один и всегда первый — карточки перевыкладываются по порядку
+            for c in clans:
+                c.pop("main", None)
+            clans.insert(0, clan)
+            save(clans)
+            await repost_cards(interaction.client)
+            await refresh(interaction.client)
+            await interaction.followup.send(f"⭐ «{clan['name']}» — главный сервер фракции, стоит первым.", ephemeral=True)
+            return
         thread = await refresh(interaction.client)
         if thread is not None:
             try:  # карточка клана: шапка + приглашение (Discord покажет кнопку «Присоединиться»)
@@ -202,6 +261,10 @@ class Clans(commands.Cog):
         if self.done:
             return
         self.done = True
+        try:
+            await ensure_sigil(self.bot)
+        except Exception:
+            log.exception("Sigil")
         flag = config.DATA_DIR / "clans_cards_v2"
         if flag.exists() or not load():
             return
