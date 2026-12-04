@@ -777,53 +777,54 @@ async def t_clans():
 
 # ---------------- своя игра ----------------
 
-@check("Своя игра: проверка ответов (регистр, ё, опечатки, числа, варианты)")
-async def t_cert_match():
-    ok = CE.is_correct
-    assert ok("ромул", "Ромул") and ok("  РОМУЛ  ", "Ромул") and ok("Юлий   цезарь", "Юлий Цезарь")
-    assert ok("цезарь", "Юлий Цезарь", ["Цезарь"]) and ok("это Цезарь", "Цезарь")
-    assert ok("753 до н.э.", "753") and ok("в 476 году", "476") and not ok("477", "476")
-    assert not ok("753 или 509", "753") and not ok("цезарь, помпей", "Цезарь")
-    assert ok("при Каннах", "Канны") and ok("Ганибал", "Ганнибал") and ok("gladius", "Гладиус", "gladius")
-    assert ok("двое", "2", ["два", "двое"]) and ok("2", "2", ["два"]) and ok("Тиберии", "Тиберий")
-    assert not ok("Ромул", "Ромул Августул", ["Августул"]) and not ok("", "Рим") and not ok("Нерон", "Тит")
-    assert ok("Колизеи", "Колизей") and ok("пётр", "Петр") and not ok("август", "Ромул Августул", ["Августул"]) and ok("Сенат и народ Рима!", "Сенат и народ Рима")
-    # весь встроенный банк: ответ и все варианты принимаются сами собой
-    for cat, d, text, answer, alts in CE.BANK:
+@check("Своя игра: банк — у каждого вопроса 4 разных варианта, верный среди них")
+async def t_cert_bank():
+    for cat, d, text, answer, wrong in CE.BANK:
         assert cat in CE.CATEGORIES and d in (1, 2, 3), text
-        for v in [answer, *alts]:
-            assert ok(v, answer, alts), (text, v)
-    assert len({t for _, _, t, _, _ in CE.BANK}) == len(CE.BANK) >= 120
-    assert CE.db.q("SELECT COUNT(*) AS n FROM questions")[0]["n"] == len(CE.BANK)
+        assert len(wrong) == 3 and len({w.casefold() for w in [answer, *wrong]}) == 4, text
+    assert len({t for _, _, t, _, _ in CE.BANK}) == len(CE.BANK) >= 150
+    assert CE.db.q("SELECT COUNT(*) AS n FROM questions WHERE active = 1")[0]["n"] == len(CE.BANK)
     assert CE.db.seed() == 0  # повторный запуск не задваивает
+    for q in CE.db.q("SELECT * FROM questions"):
+        opts, ok = CE.options(q)
+        assert len(opts) == 4 and len(set(opts)) == 4 and opts[ok] == q["answer"], q
+    # вопрос без неверных вариантов — добираются ответы той же темы / похожие числа
+    opts, ok = CE.options({"id": 0, "answer": "Ромул", "alts": "", "category": "история"})
+    assert len(set(opts)) == 4 and opts[ok] == "Ромул"
+    opts, ok = CE.options({"id": 0, "answer": "753", "alts": "509", "category": "даты"})
+    assert len(set(opts)) == 4 and all(o.isdigit() for o in opts) and "509" in opts
 
 
-@check("Своя игра: очки — первый +3, другие +1, одно сообщение на игрока, порядок по времени и id")
+@check("Своя игра: кнопки — первый верный +3, другие +1, одно нажатие, опоздавшие не считаются")
 async def t_cert_score():
     from datetime import datetime, timedelta, timezone
     t = datetime(2026, 1, 1, tzinfo=timezone.utc)
     s = lambda sec: t + timedelta(seconds=sec)
-    res = CE.score([(s(2), 50, 1, "Рим"), (s(1), 40, 2, "Афины"), (s(3), 70, 3, "рим"), (s(3), 60, 4, "РИМ"),
-                    (s(4), 80, 1, "Рим")], "Рим")
+    res = CE.score([(s(2), 50, 1, 0), (s(1), 40, 2, 3), (s(3), 70, 3, 0), (s(3), 60, 4, 0), (s(4), 80, 1, 2)], 0)
     pts = {r["user_id"]: r["points"] for r in res}
     assert pts == {1: 3, 2: 0, 4: 1, 3: 1}, pts
     assert [r["user_id"] for r in res] == [2, 1, 4, 3]
-    # приём сообщений: до вопроса, после 10 с, второе сообщение и боты — не считаются
     th = F.Thread("игра", Text("колизей"))
     g = CE.Game(1, th)
     CE.GAME = g
-    g.q_msg_id, g.deadline, g.accepting = 100, s(10), True
-    m = lambda mid, uid, sec, bot=False: types.SimpleNamespace(
-        id=mid, created_at=s(sec), channel=th, content="x", author=types.SimpleNamespace(id=uid, bot=bot))
-    assert not CE.take(m(99, 1, 0)) and CE.take(m(101, 1, 1)) and not CE.take(m(102, 1, 2))
-    assert not CE.take(m(103, 2, 11)) and not CE.take(m(104, 3, 1, bot=True)) and CE.take(m(105, 2, 9))
+    g.q_index, g.options, g.correct, g.deadline, g.accepting = 0, ["A", "B", "C", "D"], 1, s(10), True
+    click = lambda uid, sec, idx=0, opt=1: CE.click(types.SimpleNamespace(
+        user=types.SimpleNamespace(id=uid), created_at=s(sec), id=uid * 100 + sec, response=Resp()), 1, idx, opt)
+    await click(1, 1)
+    await click(1, 2, opt=2)            # передумать нельзя
+    await click(2, 11)                  # опоздал
+    await click(3, 1, idx=5)            # старая кнопка прошлого вопроса
+    await click(4, 9, opt=0)
+    assert set(g.inbox) == {1, 4} and g.inbox[1][2] == 1
     g.accepting = False
-    assert not CE.take(m(106, 4, 1))
-    # повторная запись того же вопроса не удваивает очки
+    await click(5, 1)
+    assert 5 not in g.inbox
+    v = CE.answer_view(g, closed=True)
+    assert [b.item.style for b in v.children].count(discord.ButtonStyle.success) == 1 and v.children[0].item.disabled
     sid = CE.db.x("INSERT INTO sessions (status, qids, started_at) VALUES ('running', '[]', 0)")
     r = [{"user_id": 1, "message_id": 1, "text": "x", "correct": 1, "points": 3, "ts": s(1)}]
     await CE.save_question(sid, 0, 1, r, s(0))
-    await CE.save_question(sid, 0, 1, r, s(0))
+    await CE.save_question(sid, 0, 1, r, s(0))  # повторная запись не удваивает
     assert CE.db.q("SELECT SUM(points) AS p FROM answers")[0]["p"] == 3
 
 
@@ -846,12 +847,12 @@ async def t_cert_game():
         n, seen = 10 ** 9, set()
         while CE.GAME is not None:
             g = CE.GAME
-            if g.accepting and g.q_msg_id not in seen:
-                seen.add(g.q_msg_id)
-                for uid, txt in ((1, g.q["answer"]), (2, g.q["answer"].upper()), (3, "не знаю"), (1, "ещё")):
+            if g.accepting and g.q_index not in seen:
+                seen.add(g.q_index)
+                for uid, opt in ((1, g.correct), (2, g.correct), (3, (g.correct + 1) % 4), (1, (g.correct + 2) % 4)):
                     n += 1
-                    CE.take(types.SimpleNamespace(id=n, created_at=datetime.now(timezone.utc), channel=g.thread,
-                                                  content=txt, author=types.SimpleNamespace(id=uid, bot=False)))
+                    await CE.click(types.SimpleNamespace(user=types.SimpleNamespace(id=uid), id=n, response=Resp(),
+                                                         created_at=datetime.now(timezone.utc)), g.sid, g.q_index, opt)
             await asyncio.sleep(0.01)
         await asyncio.sleep(0.05)
         assert len(seen) == 10

@@ -2,17 +2,16 @@
 
 Кнопка «🏛️ Своя игра» на панели Арены Колизея открывает отдельную ветку на одну игру:
 правила → 10 вопросов о Древнем Риме (4 лёгких, 4 средних, 2 трудных, разные темы).
-На вопрос — 10 секунд, ответ пишут текстом в ветку. Засчитывается только ПЕРВОЕ сообщение
-игрока после вопроса (правка и удаление его не меняют). Регистр, «ё», лишние пробелы и знаки
-не важны, принимаются варианты написания и мелкие опечатки.
-Первый верный — 3 очка, остальные верные — 1. Порядок — по времени сообщения в Discord, при
-равенстве — по его id. Поздние ответы не считаются.
+На вопрос — 10 секунд и 4 варианта кнопками (порядок перемешан). Засчитывается только первое
+нажатие игрока, передумать нельзя. Первый верный — 3 очка, остальные верные — 1. Порядок — по времени
+нажатия в Discord, при равенстве — по id нажатия. Поздние нажатия не принимаются.
 
 Итог: таблица в ветке, победитель — в «Арене Колизея», «Рейтинг знатоков» под рейтингом бойцов
 (копится: очки, при равенстве — победы). Ветка закрывается через минуту.
 После перезапуска бота незаконченная игра продолжается с того вопроса, на котором прервалась.
 
-Данные — в отдельном файле data/certamen.db (старые базы не тронуты).
+Данные — в отдельном файле data/certamen.db (старые базы не тронуты). В поле alts хранятся
+неверные варианты ответа через «;».
 Командование: /своя_игра старт | стоп | история | статистика | баллы | вопросы |
 вопрос_добавить | вопрос_изменить | вопрос_удалить.
 """
@@ -42,7 +41,7 @@ DB_PATH: Path = config.DATA_DIR / "certamen.db"
 PLAN = {1: 4, 2: 4, 3: 2}        # сколько вопросов каждой сложности
 QUESTIONS_PER_GAME = sum(PLAN.values())
 ANSWER_TIME = 10                 # секунд на ответ
-GRACE = 1.5                      # запас на доставку сообщений от Discord
+GRACE = 1.0                      # запас на доставку нажатий от Discord
 START_DELAY = 30                 # от правил до первого вопроса
 PAUSE = 5                        # между вопросами
 ARCHIVE_AFTER = 60               # ветка закрывается через минуту после итогов
@@ -52,6 +51,8 @@ RESUME_WINDOW = 3 * 3600         # после перезапуска продо�
 STARS = {1: "★☆☆", 2: "★★☆", 3: "★★★"}
 BRONZE = discord.Color.from_rgb(166, 124, 46)
 MEDALS = ["🥇", "🥈", "🥉"]
+LETTERS = ["🇦", "🇧", "🇨", "🇩", "🇪"]
+BANK_VERSION = "2"              # варианты ответа вместо текста
 
 db: "DB" = None  # создаётся в setup()
 
@@ -136,15 +137,29 @@ class DB(SqlMixin):
         self.seed()
 
     def seed(self) -> int:
-        """Встроенный банк → база. Новые строки банка добавляются, удалённые командованием не возвращаются."""
+        """Встроенный банк → база. Новые строки банка добавляются, удалённые командованием не возвращаются.
+        При смене версии банка встроенные вопросы обновляются (ответ, неверные варианты)."""
         now = int(time.time())
-        before = self.conn.total_changes
+        added = 0
+        sync = self.meta("bank_version") != BANK_VERSION
         with self.conn:
-            for cat, diff, text, answer, alts in BANK:
-                self.conn.execute(
+            for cat, diff, text, answer, wrong in BANK:
+                cur = self.conn.execute(
                     "INSERT OR IGNORE INTO questions (src, text, answer, alts, category, difficulty, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (_src(text), text, answer, ";".join(alts), cat, diff, now))
-        return self.conn.total_changes - before
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (_src(text), text, answer, ";".join(wrong), cat, diff, now))
+                added += cur.rowcount
+                if sync:
+                    self.conn.execute("UPDATE questions SET answer = ?, alts = ?, category = ?, difficulty = ? "
+                                      "WHERE src = ?", (answer, ";".join(wrong), cat, diff, _src(text)))
+            if sync:
+                keep = {_src(t) for _, _, t, _, _ in BANK}
+                for r in self.conn.execute("SELECT id, src FROM questions WHERE src LIKE 'b:%'").fetchall():
+                    if r[1] not in keep:   # вопрос из старой версии банка
+                        self.conn.execute("UPDATE questions SET active = 0 WHERE id = ?", (r[0],))
+                # свои вопросы командования из прошлой версии: там были варианты верного ответа, не неверные
+                self.conn.execute("UPDATE questions SET alts = '' WHERE src IS NULL")
+                self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('bank_version', ?)", (BANK_VERSION,))
+        return added
 
     def session(self, sid: int) -> Optional[dict]:
         rows = self.q("SELECT * FROM sessions WHERE id = ?", (sid,))
@@ -159,96 +174,58 @@ WRITE_LOCK = asyncio.Lock()   # одна запись очков за раз
 START_LOCK = asyncio.Lock()   # одновременно не стартуют две игры
 
 
-# ================= ПРОВЕРКА ОТВЕТА =================
+# ================= ВАРИАНТЫ И ОЧКИ =================
 
-STOP = {"в", "во", "при", "на", "у", "с", "со", "к", "от", "из", "и", "это", "год", "году", "г", "н", "э",
-        "до", "нэ", "лет", "the"}
-ENDINGS = sorted(["ами", "ями", "ого", "его", "ому", "ему", "ах", "ях", "ов", "ев", "ой", "ей", "ий", "ый",
-                  "ом", "ем", "ам", "ям", "а", "я", "ы", "и", "у", "ю", "е", "о", "ь"], key=len, reverse=True)
-
-
-def words(text: str) -> list[str]:
-    text = (text or "").casefold().replace("ё", "е")
-    text = re.sub(r"[^\w]+", " ", text).replace("_", " ")
-    return [w for w in text.split() if w not in STOP]
-
-
-def stem(word: str) -> str:
-    if len(word) > 4 and not word.isdigit():
-        for end in ENDINGS:
-            if word.endswith(end) and len(word) - len(end) >= 4:
-                return word[:-len(end)]
-    return word
+def wrong_list(q: dict) -> list[str]:
+    seen = {q["answer"].casefold().strip()}
+    out = []
+    for w in (q.get("alts") or "").split(";"):
+        w = w.strip()
+        if w and w.casefold() not in seen:
+            seen.add(w.casefold())
+            out.append(w)
+    return out[:4]
 
 
-def key(text: str) -> str:
-    return " ".join(stem(w) for w in words(text))
+def options(q: dict) -> tuple[list[str], int]:
+    """Верный ответ и 3–4 неверных, перемешаны. Не хватает неверных — добираются ответы других вопросов
+    той же темы (для чисел — похожие числа)."""
+    wrong = wrong_list(q)
+    seen = {q["answer"].casefold()} | {w.casefold() for w in wrong}
+    if len(wrong) < 3:
+        answer = q["answer"].strip()
+        if answer.isdigit():
+            n = int(answer)
+            pool = [str(x) for x in {n + d for d in (-30, -12, -5, 3, 7, 15, 40)} if x > 0]
+        else:
+            pool = [r["answer"] for r in db.q("SELECT answer FROM questions WHERE active = 1 AND category = ? "
+                                              "AND id != ?", (q["category"], q.get("id") or 0))]
+        random.shuffle(pool)
+        for w in pool:
+            if len(wrong) >= 3:
+                break
+            if w.casefold() not in seen and (answer.isdigit() == w.isdigit()):
+                seen.add(w.casefold())
+                wrong.append(w)
+    opts = [q["answer"].strip(), *wrong]
+    random.shuffle(opts)
+    return opts, opts.index(q["answer"].strip())
 
 
-def variants(answer: str, alts) -> list[str]:
-    if isinstance(alts, str):
-        alts = alts.split(";")
-    return [a.strip() for a in [answer, *alts] if a and a.strip()]
-
-
-FILLER = {"наверное", "наверно", "думаю", "конечно", "кажется", "был", "была", "были", "бог", "богиня", "царь",
-          "император", "река", "реке", "город", "битва", "лес", "лесу", "ответ"}
-
-
-def distance(a: str, b: str) -> int:
-    """Сколько букв поправить, чтобы из a получить b (расстояние Левенштейна)."""
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
-
-
-def is_correct(reply: str, answer: str, alts=()) -> bool:
-    rk = key(reply)
-    if not rk:
-        return False
-    numbers = re.findall(r"\d+", reply or "")
-    for v in variants(answer, alts):
-        vw = words(v)
-        if vw and all(w.isdigit() for w in vw):          # числовой ответ: ровно одно число и оно совпало
-            if len(numbers) == 1 and numbers[0].lstrip("0") == vw[0].lstrip("0"):
-                return True
-            continue
-        vk = key(v)
-        if not vk:
-            continue
-        if rk == vk:
-            return True
-        for r, w in ((rk, vk), (" ".join(words(reply)), " ".join(vw))):            # опечатка в одну-две буквы
-            size = len(w.replace(" ", ""))
-            if size >= 6 and r[:1] == w[:1] and distance(r, w) <= (1 if size < 10 else 2):
-                return True
-        # «наверное Цезарь», «император Нерон» — верный ответ и только слова-связки вокруг
-        rt, vt = rk.split(), vk.split()
-        for i in range(len(rt) - len(vt) + 1):
-            if rt[i:i + len(vt)] == vt and set(rt[:i] + rt[i + len(vt):]) <= {stem(w) for w in FILLER}:
-                return True
-    return False
-
-
-def score(entries, answer: str, alts=()) -> list[dict]:
-    """entries: (время Discord, id сообщения, id игрока, текст). Первый верный — 3, другие верные — 1.
-    У каждого игрока — только первое сообщение."""
+def score(entries, correct: int) -> list[dict]:
+    """entries: (время Discord, id нажатия, id игрока, номер варианта). Первый верный — 3, другие верные — 1.
+    У каждого игрока — только первое нажатие."""
     out, seen, first = [], set(), False
-    for ts, mid, uid, text in sorted(entries, key=lambda e: (e[0], e[1])):
+    for ts, iid, uid, opt in sorted(entries, key=lambda e: (e[0], e[1])):
         if uid in seen:
             continue
         seen.add(uid)
-        ok = is_correct(text, answer, alts)
+        ok = opt == correct
         pts = 0
         if ok:
             pts = 1 if first else 3
             first = True
-        out.append({"user_id": uid, "message_id": mid, "text": (text or "")[:200], "correct": int(ok),
-                    "points": pts, "ts": ts})
+        out.append({"user_id": uid, "message_id": iid, "opt": opt, "correct": int(ok), "points": pts, "ts": ts})
     return out
 
 
@@ -316,28 +293,65 @@ class Game:
         self.thread = thread
         self.task: Optional[asyncio.Task] = None
         self.accepting = False
-        self.q_msg_id = 0
         self.opened: Optional[datetime] = None
         self.deadline: Optional[datetime] = None
         self.inbox: dict[int, tuple] = {}
         self.q: Optional[dict] = None
+        self.q_index = -1
+        self.options: list[str] = []
+        self.correct = -1
         self.stop_note: Optional[str] = None   # задано — игру остановили намеренно
 
 
 GAME: Optional[Game] = None
 
 
-def take(message: discord.Message) -> bool:
-    """Ответ игрока: только первое сообщение после вопроса и до конца 10 секунд."""
+class AnswerButton(discord.ui.DynamicItem[discord.ui.Button],
+                   template=r"cert:(?P<sid>[0-9]+):(?P<idx>[0-9]+):(?P<opt>[0-9])"):
+    def __init__(self, sid: int, idx: int, opt: int, label: str = "?", style=discord.ButtonStyle.secondary,
+                 disabled: bool = False) -> None:
+        super().__init__(discord.ui.Button(label=label[:80], emoji=LETTERS[opt], style=style, disabled=disabled,
+                                           custom_id=f"cert:{sid}:{idx}:{opt}", row=opt // 2))
+        self.sid, self.idx, self.opt = sid, idx, opt
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match, /):
+        return cls(int(match["sid"]), int(match["idx"]), int(match["opt"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await click(interaction, self.sid, self.idx, self.opt)
+
+
+def answer_view(g: "Game", closed: bool = False) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    counts = {}
+    if closed:
+        for _, _, opt in g.inbox.values():
+            counts[opt] = counts.get(opt, 0) + 1
+    for i, text in enumerate(g.options):
+        style = discord.ButtonStyle.secondary
+        label = text
+        if closed:
+            label = f"{text} · {counts.get(i, 0)}"
+            if i == g.correct:
+                style = discord.ButtonStyle.success
+        view.add_item(AnswerButton(g.sid, g.q_index, i, label, style, disabled=closed))
+    return view
+
+
+async def click(interaction: discord.Interaction, sid: int, idx: int, opt: int) -> None:
+    """Нажатие варианта: только первое нажатие игрока и только пока идут 10 секунд."""
     g = GAME
-    if g is None or not g.accepting or getattr(message.channel, "id", None) != g.thread.id:
-        return False
-    if getattr(message.author, "bot", False) or message.id <= g.q_msg_id:
-        return False
-    if message.created_at > g.deadline or message.author.id in g.inbox:
-        return False
-    g.inbox[message.author.id] = (message.created_at, message.id, message.content or "")
-    return True
+    if g is None or g.sid != sid or g.q_index != idx or not g.accepting or interaction.created_at > g.deadline:
+        await interaction.response.send_message("⌛ Время на этот вопрос вышло.", ephemeral=True)
+        return
+    uid = interaction.user.id
+    if uid in g.inbox:
+        await interaction.response.send_message(f"Ответ уже принят: **{g.options[g.inbox[uid][2]]}**",
+                                                ephemeral=True)
+        return
+    g.inbox[uid] = (interaction.created_at, interaction.id, opt)
+    await interaction.response.send_message(f"🗳️ Принято: **{g.options[opt]}**", ephemeral=True)
 
 
 def roman(n: int) -> str:
@@ -356,8 +370,7 @@ def rules_embed(sid: int, starter_id: int, start_ts: int) -> discord.Embed:
         description=(
             "*Состязание мудрецов о Древнем Риме.*\n\n"
             f"📜 **{QUESTIONS_PER_GAME} вопросов**, на каждый — **{ANSWER_TIME} секунд**.\n"
-            "✍️ Пишите ответ в эту ветку. Засчитывается только **первое** ваше сообщение после вопроса.\n"
-            "🔤 Регистр, «ё» и лишние пробелы не важны, варианты написания принимаются.\n"
+            "🔘 Под вопросом — 4 варианта. Жмите кнопку: засчитывается только **первое** нажатие.\n"
             "🥇 Первый верный ответ — **3 очка**, остальные верные — **1**.\n"
             "🧠 Очки идут в «Рейтинг знатоков» в Арене Колизея.\n\n"
             f"⏳ Первый вопрос — <t:{start_ts}:R>."),
@@ -369,7 +382,7 @@ def rules_embed(sid: int, starter_id: int, start_ts: int) -> discord.Embed:
 
 def question_embed(i: int, total: int, q: dict, end_ts: int) -> discord.Embed:
     e = discord.Embed(title=f"Quaestio {roman(i + 1)} / {roman(total)}",
-                      description=f"**{q['text']}**\n\n⏳ Ответ — <t:{end_ts}:R>", color=BRONZE)
+                      description=f"**{q['text']}**\n\n⏳ Выбор — <t:{end_ts}:R>", color=BRONZE)
     e.set_footer(text=f"{CATEGORIES.get(q['category'], q['category'])} · {STARS.get(q['difficulty'], '')}")
     return e
 
@@ -382,13 +395,13 @@ def board(sid: int, limit: int = 5) -> str:
 
 def result_embed(q: dict, results: list[dict], sid: int) -> discord.Embed:
     right = [r for r in results if r["correct"]]
-    lines = [f"✅ Ответ: **{q['answer']}**"]
+    lines = [f"✅ Верно: **{q['answer']}**"]
     if right:
         lines.append(f"🥇 <@{right[0]['user_id']}> — **+3**")
         if right[1:]:
             lines.append("➕ " + ", ".join(f"<@{r['user_id']}>" for r in right[1:]) + " — **+1**")
     else:
-        lines.append("Никто не ответил верно." if results else "Ответов не было.")
+        lines.append(f"Никто не угадал. Ответили: {len(results)}." if results else "Ответов не было.")
     score_line = board(sid)
     if score_line:
         lines.append(f"\n📊 Счёт: {score_line}")
@@ -407,16 +420,16 @@ async def save_question(sid: int, idx: int, qid: Optional[int], results: list[di
                 db.conn.execute(
                     "INSERT OR IGNORE INTO answers (session_id, q_index, question_id, user_id, message_id, text, "
                     "correct, points, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (sid, idx, qid, r["user_id"], r["message_id"], r["text"], r["correct"], r["points"], ms))
+                    (sid, idx, qid, r["user_id"], r["message_id"], r.get("text", ""), r["correct"], r["points"], ms))
             db.conn.execute("UPDATE sessions SET q_done = MAX(q_done, ?) WHERE id = ?", (idx + 1, sid))
 
 
 async def ask(g: Game, idx: int, total: int, q: dict) -> None:
     g.inbox = {}
-    g.q = q
+    g.q, g.q_index = q, idx
+    g.options, g.correct = options(q)
     end_ts = int(time.time() + ANSWER_TIME)
-    msg = await g.thread.send(embed=question_embed(idx, total, q, end_ts))
-    g.q_msg_id = msg.id
+    msg = await g.thread.send(embed=question_embed(idx, total, q, end_ts), view=answer_view(g))
     g.opened = msg.created_at
     g.deadline = msg.created_at + timedelta(seconds=ANSWER_TIME)
     g.accepting = True
@@ -424,9 +437,15 @@ async def ask(g: Game, idx: int, total: int, q: dict) -> None:
         await asyncio.sleep(ANSWER_TIME + GRACE)
     finally:
         g.accepting = False
-    entries = [(ts, mid, uid, text) for uid, (ts, mid, text) in g.inbox.items()]
-    results = score(entries, q["answer"], q["alts"])
+    entries = [(ts, iid, uid, opt) for uid, (ts, iid, opt) in g.inbox.items()]
+    results = score(entries, g.correct)
+    for r in results:
+        r["text"] = g.options[r["opt"]][:200]
     await save_question(g.sid, idx, q["id"], results, g.opened)
+    try:  # кнопки гаснут, верный вариант — зелёный, рядом — сколько выбрало
+        await msg.edit(view=answer_view(g, closed=True))
+    except discord.HTTPException:
+        pass
     await g.thread.send(embed=result_embed(q, results, g.sid), allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -590,10 +609,6 @@ async def start_game(client: discord.Client, user: discord.abc.User, privileged:
         if GAME is not None or live:
             tid = GAME.thread.id if GAME is not None else live[0]["thread_id"]
             return None, f"⏳ Игра уже идёт: <#{tid}>. Дождитесь итогов."
-        intents = getattr(client, "intents", None)
-        if intents is not None and not intents.message_content:
-            return None, ("⚠️ Боту не видно текст сообщений: включите «Message Content Intent» "
-                          "в Discord Developer Portal и перезапустите бота.")
         last = int(db.meta("last_end") or 0)
         if not privileged and time.time() - last < COOLDOWN:
             return None, f"⏳ Следующая игра — <t:{last + COOLDOWN}:R>."
@@ -677,8 +692,8 @@ async def recover(client: discord.Client) -> None:
 
 
 def import_old_quiz() -> int:
-    """Вопросы, которые командование добавляло во «Вопрос дня», переезжают в банк своей игры."""
-    if db.meta("old_quiz_imported") == "1":
+    """Вопросы, которые командование добавляло во «Вопрос дня», переезжают в банк вместе с вариантами."""
+    if db.meta("old_quiz_imported") == "2":
         return 0
     n = 0
     try:
@@ -688,11 +703,14 @@ def import_old_quiz() -> int:
         rows = []
     with db.conn:
         for r in rows:
+            wrong = ";".join(w for w in (r["wrong"] or "").split("|") if w.strip())
             cur = db.conn.execute(
-                "INSERT OR IGNORE INTO questions (src, text, answer, category, difficulty, created_at) "
-                "VALUES (?, ?, ?, 'история', 2, ?)", (f"q:{r['id']}", r["question"], r["correct"], int(time.time())))
+                "INSERT OR IGNORE INTO questions (src, text, answer, alts, category, difficulty, created_at) "
+                "VALUES (?, ?, ?, ?, 'история', 2, ?)",
+                (f"q:{r['id']}", r["question"], r["correct"], wrong, int(time.time())))
             n += cur.rowcount
-    db.set_meta("old_quiz_imported", "1")
+            db.conn.execute("UPDATE questions SET alts = ? WHERE src = ?", (wrong, f"q:{r['id']}"))
+    db.set_meta("old_quiz_imported", "2")
     return n
 
 
@@ -710,9 +728,10 @@ class QuestionModal(discord.ui.Modal):
         self.text = discord.ui.TextInput(label="Вопрос", style=discord.TextStyle.paragraph, max_length=300,
                                          default=q["text"] if q else None)
         self.answer = discord.ui.TextInput(label="Ответ", max_length=80, default=q["answer"] if q else None)
-        self.alts = discord.ui.TextInput(label="Другие верные варианты — через ;", required=False,
+        self.alts = discord.ui.TextInput(label="Неверные варианты: 3 или 4, каждый с новой строки",
                                          style=discord.TextStyle.paragraph, max_length=300,
-                                         placeholder="Цезарь; Caesar", default=q["alts"] if q else None)
+                                         placeholder="Помпей\nКрасс\nСулла",
+                                         default="\n".join(wrong_list(q)) if q else None)
         cur_cat = q["category"] if q else None
         cur_diff = q["difficulty"] if q else 2
         self.cat = discord.ui.Select(placeholder="Тема…", options=[
@@ -727,11 +746,13 @@ class QuestionModal(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         text, answer = self.text.value.strip(), self.answer.value.strip()
-        alts = ";".join(a.strip() for a in re.split(r"[;\n]", self.alts.value or "") if a.strip())
+        wrong = wrong_list({"answer": answer, "alts": ";".join(re.split(r"[;\n]", self.alts.value or ""))})
+        alts = ";".join(wrong)
         cat = self.cat.values[0] if self.cat.values else "история"
         diff = int(self.diff.values[0]) if self.diff.values else 2
-        if not text or not answer:
-            await interaction.response.send_message("Нужны вопрос и ответ.", ephemeral=True)
+        if not text or not answer or len(wrong) < 3:
+            await interaction.response.send_message(
+                "Нужны вопрос, верный ответ и 3–4 разных неверных варианта (каждый с новой строки).", ephemeral=True)
             return
         async with WRITE_LOCK:
             if self.qid:
@@ -744,7 +765,7 @@ class QuestionModal(discord.ui.Modal):
                            (text, answer, alts, cat, diff, interaction.user.id, int(time.time())))
         await interaction.response.send_message(
             f"✅ Вопрос №{qid} {'изменён' if self.qid else 'добавлен'}: {CATEGORIES.get(cat, cat)} · {STARS[diff]}\n"
-            f"**{text}** → {answer}" + (f" (также: {alts.replace(';', ', ')})" if alts else ""), ephemeral=True)
+            f"**{text}** → ✅ {answer} · ✖️ {', '.join(wrong)}", ephemeral=True)
 
 
 def questions_embed(category: Optional[str], page: int) -> discord.Embed:
@@ -824,10 +845,6 @@ class Certamen(commands.GroupCog, group_name="своя_игра",
             await recover(self.bot)
         except Exception:
             log.exception("Своя игра: восстановление")
-
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message) -> None:
-        take(message)
 
     @commands.Cog.listener()
     async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
@@ -926,4 +943,5 @@ class Certamen(commands.GroupCog, group_name="своя_игра",
 async def setup(bot: commands.Bot) -> None:
     global db
     db = DB(DB_PATH)
+    bot.add_dynamic_items(AnswerButton)
     await bot.add_cog(Certamen(bot))
