@@ -755,6 +755,15 @@ async def t_clans():
     assert d.index("Главный сервер") < d.index("Colonial Sigil") < d.index("Сервер клана"), d
     assert d.index("Colonial Sigil") < d.index("Русскоязычное сообщество Foxhole") < d.index("Сервер клана"), d
     assert [CL.rank(c) for c in CL.load()][:2] == [0, 1]
+    n = len(CL.load())
+    m2 = CL.AddClanModal()
+    m2.link._value, m2.name._value, m2.desc._value = "https://discord.gg/newcode", "", ""
+    await m2.on_submit(inter(types.SimpleNamespace(id=1, roles=[]), cl))   # тот же Sigil по ID — не дублируется
+    assert len(CL.load()) == n and CL.load()[0]["invite"] == "https://discord.gg/newcode"
+    clans = CL.load()
+    clans.append(dict(clans[-1], id=99, invite="https://discord.gg/zzz", added_at=clans[-1].get("added_at", 0) + 1))
+    CL.save(clans)
+    assert await CL.dedupe(cl) == 1 and len(CL.load()) == n
 
 
 @check("Все модули загружаются в бота")

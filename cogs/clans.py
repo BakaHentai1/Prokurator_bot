@@ -137,6 +137,60 @@ async def repost_cards(client: discord.Client) -> None:
     save(clans)
 
 
+def _key(text: Optional[str]) -> str:
+    return re.sub(r"[^\w]+", "", (text or "").casefold())
+
+
+def find_same(clans: list[dict], info: dict, name: str = "") -> Optional[dict]:
+    """Тот же сервер: по ID сервера, по ссылке или по названию (ссылки бывают временными и меняются)."""
+    names = {_key(info.get("guild_name")), _key(name)} - {""}
+    for c in clans:
+        if info.get("guild_id") and c.get("guild_id") == info["guild_id"]:
+            return c
+        if c.get("invite") == info.get("invite") or names & ({_key(c.get("guild_name")), _key(c.get("name"))} - {""}):
+            return c
+    return None
+
+
+async def dedupe(client: discord.Client) -> int:
+    """Убрать повторы одного сервера (вставляли разными временными ссылками): оставить первый,
+    ссылку взять самую свежую. Возвращает, сколько убрано."""
+    clans = sorted(load(), key=lambda c: c.get("added_at", 0))
+    keep: list[dict] = []
+    extra: list[dict] = []
+    for c in clans:
+        same = find_same(keep, c, c.get("name", ""))
+        if same is None:
+            keep.append(c)
+            continue
+        for k in ("invite", "members", "icon", "banner", "guild_name"):
+            if c.get(k):
+                same[k] = c[k]
+        same["desc"] = same.get("desc") or c.get("desc", "")
+        extra.append(c)
+    if not extra:
+        return 0
+    save(keep)
+    from cogs.panels import _get
+    from cogs.util import get_thread
+    thread = await get_thread(client, _get("clans").get("thread"))
+    if thread is not None:
+        for c in extra:
+            if c.get("msg"):
+                try:
+                    await thread.get_partial_message(c["msg"]).delete()
+                except discord.HTTPException:
+                    pass
+        for c in keep:
+            if c.get("msg"):
+                try:
+                    await thread.get_partial_message(c["msg"]).edit(content=c["invite"], embed=None)
+                except discord.HTTPException:
+                    pass
+    await refresh(client)
+    return len(extra)
+
+
 async def ensure_pinned(client: discord.Client) -> bool:
     """Закреплённые серверы (Sigil, Foxhole Russian): нет в списке — найти приглашение (проверяем по ID сервера),
     иначе поставить ссылку на страницу сервера в каталоге Discord. Порядок карточек — по местам."""
@@ -189,8 +243,19 @@ class AddClanModal(discord.ui.Modal, title="Добавить клан"):
                                             ephemeral=True)
             return
         clans = load()
-        if any(c["invite"] == info["invite"] for c in clans):
-            await interaction.followup.send("Этот клан уже в списке.", ephemeral=True)
+        same = find_same(clans, info, self.name.value)
+        if same is not None:  # сервер уже есть — не дублируем, только освежаем ссылку (временные меняются)
+            same.update({k: v for k, v in info.items() if v is not None})
+            if self.desc.value.strip():
+                same["desc"] = self.desc.value.strip()
+            save(clans)
+            thread = await refresh(interaction.client)
+            if thread is not None and same.get("msg"):
+                try:
+                    await thread.get_partial_message(same["msg"]).edit(content=same["invite"], embed=None)
+                except discord.HTTPException:
+                    pass
+            await interaction.followup.send(f"«{same['name']}» уже в списке — ссылку обновил.", ephemeral=True)
             return
         pin = PINNED.get(info.get("guild_id"))
         main = (self.main.values or ["0"])[0] == "1" or info.get("guild_id") == SIGIL_GUILD_ID
@@ -309,9 +374,10 @@ class Clans(commands.Cog):
             return
         self.done = True
         try:
+            await dedupe(self.bot)
             await ensure_pinned(self.bot)
         except Exception:
-            log.exception("Sigil")
+            log.exception("Кланы: повторы / закреплённые")
         flag = config.DATA_DIR / "clans_cards_v2"
         if flag.exists() or not load():
             return
