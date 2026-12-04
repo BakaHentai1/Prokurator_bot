@@ -1,4 +1,4 @@
-"""Колизей: дуэли, Арена, титулы гладиаторов, турниры, вопрос дня.
+"""Колизей: дуэли, Арена, титулы гладиаторов, турниры; «Своя игра» — в cogs/certamen.py.
 
 Дуэль идёт в закрытой ветке, которую видят только двое бойцов. После боя ветка удаляется,
 а в Колизее остаётся одно короткое сообщение с итогом.
@@ -8,7 +8,7 @@
 
 Титулы по победам: Тирон → Гладиатор → Ветеран арены → Примус палус → Легенда Колизея.
 Турниры: объявляют Принцепс, Консулы, Сенат; победитель получает роль «Чемпион Арены».
-Вопрос дня: по команде /вопрос_дня (сам не публикуется), через сутки удаляется; первый верный ответ — 3 очка, остальные — 1.
+Старый «Вопрос дня» заменён «Своей игрой»: его прошлые сообщения просто убираются через сутки.
 /колизей — закреплённая панель. Данные — в отдельном файле data/colosseum.db.
 """
 import asyncio
@@ -27,7 +27,6 @@ from discord.ext import commands, tasks
 import config
 from cogs.util import connect_db, get_thread, SqlMixin
 from cogs.consulate import can_create, has_any, is_admin, legion_roles
-from cogs.colosseum_quiz import QUESTIONS
 
 log = logging.getLogger("colosseum")
 
@@ -36,7 +35,6 @@ HP = 100
 MAX_ROUNDS = 10
 MOVE_TIMEOUT = 60
 INVITE_TIMEOUT = 300
-QUIZ_HOUR = 18
 CHAMPION_ROLE = "Чемпион Арены"
 
 MOVES = {"strike": ("⚔️", "Удар"), "shield": ("🛡️", "Щит"), "pilum": ("🏹", "Пилум")}
@@ -163,7 +161,7 @@ ARENA_NAME = "🏟️ Арена Колизея"
 
 async def arena_thread(client: discord.Client, repost: bool = False) -> Optional[discord.abc.Messageable]:
     """Ветка «🏟️ Арена Колизея»: сверху панель (дуэль и меню), под ней — топ-10 бойцов,
-    ниже всплывают итоги боёв и вопросы дня. Сам канал Колизея остаётся чатом для мемов и видео."""
+    под ним — рейтинг знатоков, ниже всплывают итоги боёв и своих игр. Сам канал Колизея остаётся чатом для мемов и видео."""
     from cogs.janitor import edit_cached
     from cogs.util import ping_briefly
     channel = colosseum_channel(client)
@@ -178,7 +176,7 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
             db.set_meta("arena_panel", "")
             db.set_meta("arena_top", "")
         for key, make in (("arena_panel", lambda: {"embed": panel_embed(), "view": ColosseumPanel()}),
-                          ("arena_top", lambda: {"embed": top_embed()})):
+                          ("arena_top", lambda: {"embeds": top_embeds()})):
             mid = db.meta(key)
             if mid and repost:
                 try:
@@ -209,7 +207,7 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
         try:
             for m in await channel.pins():
                 ids = {getattr(c, "custom_id", None) for row in m.components for c in getattr(row, "children", [])}
-                if m.author.id == client.user.id and ids & {"col:duel", "col:menu"}:
+                if m.author.id == client.user.id and ids & {"col:duel", "col:menu", "col:cert"}:
                     await m.delete()
         except discord.HTTPException:
             pass
@@ -229,7 +227,7 @@ async def update_top(client: discord.Client) -> None:
     if thread is None or not mid:
         return
     try:
-        await edit_cached(thread.get_partial_message(int(mid)), embed=top_embed())
+        await edit_cached(thread.get_partial_message(int(mid)), embeds=top_embeds())
     except discord.HTTPException as e:
         log.warning("Топ бойцов не обновился: %s", e)
 
@@ -615,6 +613,18 @@ def top_embed() -> discord.Embed:
     return e
 
 
+def top_embeds() -> list[discord.Embed]:
+    """Под панелью арены: рейтинг бойцов, под ним — рейтинг знатоков (своя игра)."""
+    embeds = [top_embed()]
+    try:
+        from cogs import certamen
+        if certamen.db is not None:
+            embeds.append(certamen.rating_embed())
+    except Exception as e:
+        log.warning("Рейтинг знатоков: %s", e)
+    return embeds
+
+
 def arena_embed(viewer: discord.abc.User) -> discord.Embed:
     rows = db.q("SELECT winner_id AS u, COUNT(*) AS w FROM duels WHERE result = 'win' "
                 "GROUP BY winner_id ORDER BY w DESC LIMIT 10")
@@ -980,40 +990,7 @@ async def finish_tournament(client: discord.Client, tid: int, winner_id: int) ->
     asyncio.create_task(cleanup_tournament(client, tid, final.id))
 
 
-# ================= ВОПРОС ДНЯ =================
-
-def pick_question() -> tuple[str, str, str, list[str]]:
-    used = {r["qkey"] for r in db.q("SELECT qkey FROM quiz_posts")}
-    pool = [(f"b{i}", q, c, w) for i, (q, c, w) in enumerate(QUESTIONS)]
-    pool += [(f"c{r['id']}", r["question"], r["correct"], r["wrong"].split("|"))
-             for r in db.q("SELECT * FROM quiz_custom")]
-    fresh = [p for p in pool if p[0] not in used]
-    custom = [p for p in fresh if p[0].startswith("c")]
-    if custom:  # свои вопросы командования — в первую очередь, по порядку добавления
-        return min(custom, key=lambda p: int(p[0][1:]))
-    if not fresh:  # все вопросы были — начинаем круг заново, но не повторяем последние 10
-        recent = {r["qkey"] for r in db.q("SELECT qkey FROM quiz_posts ORDER BY id DESC LIMIT 10")}
-        fresh = [p for p in pool if p[0] not in recent] or pool
-    return random.choice(fresh)
-
-
-def quiz_embed(p: dict, closed: bool = False) -> discord.Embed:
-    options = p["options"].split("|")
-    letters = ["🇦", "🇧", "🇨", "🇩"]
-    lines = [f"**{p['question']}**", ""]
-    for i, o in enumerate(options):
-        mark = " ✅" if closed and i == p["correct"] else ""
-        lines.append(f"{letters[i]} {o}{mark}")
-    e = discord.Embed(title="🧠 ВОПРОС ДНЯ", description="\n".join(lines), color=discord.Color.teal())
-    if closed:
-        answers = db.q("SELECT * FROM quiz_answers WHERE post_id = ? ORDER BY ts", (p["id"],))
-        right = [a for a in answers if a["correct"]]
-        first = f"первым ответил <@{right[0]['user_id']}>, " if right else ""
-        e.add_field(name="Итог", value=f"{first}верно ответили {len(right)} из {len(answers)}.", inline=False)
-    else:
-        e.set_footer(text="Одна попытка. Первый верный — 3 очка, остальные верные — 1. Ответ откроется завтра.")
-    return e
-
+# ================= ВОПРОС ДНЯ (старый, только уборка) =================
 
 class QuizButton(discord.ui.DynamicItem[discord.ui.Button], template=r"quiz:(?P<pid>[0-9]+):(?P<idx>[0-9])"):
     def __init__(self, pid: int, idx: int, emoji: Optional[str] = None) -> None:
@@ -1027,32 +1004,7 @@ class QuizButton(discord.ui.DynamicItem[discord.ui.Button], template=r"quiz:(?P<
         return cls(int(match["pid"]), int(match["idx"]))
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        rows = db.q("SELECT * FROM quiz_posts WHERE id = ?", (self.pid,))
-        if not rows or rows[0]["status"] != "open":
-            await say(interaction, "Этот вопрос уже закрыт — ждём следующий!")
-            return
-        p = rows[0]
-        if db.q("SELECT 1 FROM quiz_answers WHERE post_id = ? AND user_id = ?", (p["id"], interaction.user.id)):
-            await say(interaction, "Ты уже отвечал на этот вопрос. 😉")
-            return
-        correct = self.idx == p["correct"]
-        points = 0
-        if correct:
-            first = not db.q("SELECT 1 FROM quiz_answers WHERE post_id = ? AND correct = 1", (p["id"],))
-            points = 3 if first else 1
-        db.x("INSERT INTO quiz_answers VALUES (?, ?, ?, ?, ?)",
-             (p["id"], interaction.user.id, int(correct), points, int(time.time())))
-        if correct:
-            await say(interaction, f"✅ Верно! +{points}" + (" — ты первый! 🥇" if points == 3 else ""))
-        else:
-            await say(interaction, "❌ Увы, неверно. Правильный ответ откроется завтра.")
-
-
-def quiz_view(p: dict) -> discord.ui.View:
-    view = discord.ui.View(timeout=None)
-    for i, letter in enumerate(["🇦", "🇧", "🇨", "🇩"][:len(p["options"].split("|"))]):
-        view.add_item(QuizButton(p["id"], i, letter))
-    return view
+        await say(interaction, "«Вопрос дня» заменён «🏛️ Своей игрой» — она в меню Арены Колизея.")
 
 
 async def drop_quizzes(client: discord.Client, older_than: int = 0) -> None:
@@ -1067,52 +1019,6 @@ async def drop_quizzes(client: discord.Client, older_than: int = 0) -> None:
             except discord.HTTPException:
                 pass
             await asyncio.sleep(0.5)
-
-
-async def post_quiz(client: discord.Client) -> Optional[str]:
-    channel = await arena_out(client)
-    if channel is None:
-        return "Канал Колизея не известен — опубликуйте панель командой /колизей."
-    await drop_quizzes(client)
-    key, question, correct, wrong = pick_question()
-    options = wrong[:3] + [correct]
-    random.shuffle(options)
-    pid = db.x("INSERT INTO quiz_posts (qkey, question, options, correct, channel_id, posted_at) "
-               "VALUES (?, ?, ?, ?, ?, ?)",
-               (key, question, "|".join(options), options.index(correct), channel.id, int(time.time())))
-    p = db.q("SELECT * FROM quiz_posts WHERE id = ?", (pid,))[0]
-    msg = await channel.send(embed=quiz_embed(p), view=quiz_view(p))
-    db.x("UPDATE quiz_posts SET message_id = ? WHERE id = ?", (msg.id, pid))
-    return None
-
-
-def scholars_embed(viewer: discord.abc.User) -> discord.Embed:
-    rows = db.q("SELECT user_id, SUM(points) AS pts, SUM(correct) AS ok FROM quiz_answers "
-                "GROUP BY user_id ORDER BY pts DESC LIMIT 10")
-    medals = ["🥇", "🥈", "🥉"]
-    lines = [f"{medals[i] if i < 3 else str(i + 1) + '.'} <@{r['user_id']}> — **{r['pts']}** очк. "
-             f"({r['ok']} верных)" for i, r in enumerate(rows)]
-    e = discord.Embed(title="🧠 ЗНАТОКИ ЛЕГИОНА", description="\n".join(lines) or "Пока никто не отвечал.",
-                      color=discord.Color.teal())
-    mine = db.q("SELECT COALESCE(SUM(points), 0) AS pts FROM quiz_answers WHERE user_id = ?", (viewer.id,))[0]["pts"]
-    e.add_field(name="Ты", value=f"{mine} очков", inline=False)
-    return e
-
-
-class QuizAddModal(discord.ui.Modal, title="Новый вопрос дня"):
-    question = discord.ui.TextInput(label="Вопрос", style=discord.TextStyle.paragraph, max_length=300)
-    correct = discord.ui.TextInput(label="Верный ответ", max_length=80)
-    wrong = discord.ui.TextInput(label="Три неверных ответа — каждый с новой строки",
-                                 style=discord.TextStyle.paragraph, max_length=300)
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        wrong = [w.strip() for w in self.wrong.value.splitlines() if w.strip()]
-        if len(wrong) != 3:
-            await say(interaction, "Нужно ровно три неверных ответа, каждый с новой строки.")
-            return
-        db.x("INSERT INTO quiz_custom (question, correct, wrong) VALUES (?, ?, ?)",
-             (self.question.value.strip(), self.correct.value.strip(), "|".join(wrong)))
-        await say(interaction, "✅ Вопрос добавлен в колоду.")
 
 
 # ================= ПАНЕЛЬ =================
@@ -1131,18 +1037,31 @@ class ColosseumPanel(discord.ui.View):
             return
         await say(interaction, "⚔️ Кого вызываешь?", view=ChallengeView())
 
+    @discord.ui.button(label="Своя игра", emoji="🏛️", style=discord.ButtonStyle.primary, custom_id="col:cert")
+    async def certamen(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not is_legion(interaction.user):
+            await say(interaction, "⛔ Состязаться могут легионеры.")
+            return
+        from cogs import certamen
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        thread, err = await certamen.start_game(interaction.client, interaction.user,
+                                                privileged=can_create(interaction.user))
+        await say(interaction, err or f"🏛️ Игра открыта: {thread.mention} — первый вопрос через "
+                                      f"{certamen.START_DELAY} с.")
+
     @discord.ui.select(placeholder="🏟️ Колизей…", custom_id="col:menu", options=[
         discord.SelectOption(label="Арена — лучшие бойцы", value="arena", emoji="🏆"),
-        discord.SelectOption(label="Знатоки — вопрос дня", value="scholars", emoji="🧠"),
+        discord.SelectOption(label="Рейтинг знатоков", value="scholars", emoji="🧠"),
         discord.SelectOption(label="Объявить турнир (командование)", value="tournament", emoji="🦁"),
-        discord.SelectOption(label="Добавить вопрос дня (командование)", value="addq", emoji="➕"),
+        discord.SelectOption(label="Добавить вопрос (командование)", value="addq", emoji="➕"),
     ])
     async def menu(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
         choice = select.values[0]
         if choice == "arena":
             await say(interaction, embed=arena_embed(interaction.user))
         elif choice == "scholars":
-            await say(interaction, embed=scholars_embed(interaction.user))
+            from cogs import certamen
+            await say(interaction, embed=certamen.rating_embed(interaction.user))
         elif choice in ("tournament", "addq"):
             if not can_create(interaction.user):
                 await say(interaction, "⛔ Это для Принцепса, Консулов и Сената.")
@@ -1151,14 +1070,16 @@ class ColosseumPanel(discord.ui.View):
                 view = TournamentSetupView()
                 await say(interaction, view.summary(), view=view)
             else:
-                await interaction.response.send_modal(QuizAddModal())
+                from cogs import certamen
+                await interaction.response.send_modal(certamen.QuestionModal())
 
 
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏟️ КОЛИЗЕЙ",
         description="⚔️ Дуэль — бой в закрытой ветке, итог появится ниже в этой ветке.\n"
-                    "🦁 Турниры, 🧠 знатоки и вопрос дня — в меню. Рейтинг бойцов — сразу под панелью.",
+                    "🏛️ Своя игра — 10 вопросов о Риме в отдельной ветке. 🦁 Турниры — в меню.\n"
+                    "Под панелью — рейтинги бойцов и знатоков.",
         color=discord.Color.dark_red(),
     )
 
@@ -1195,18 +1116,11 @@ class Colosseum(commands.Cog):
                 await start_round(self.bot, t["id"], players)
             except Exception:
                 log.exception("Старт турнира %s", t["id"])
-        # вопрос дня: сам больше не публикуется (только /вопрос_дня); старые вопросы убираются через сутки
+        # старые сообщения «Вопроса дня» убираются через сутки (его заменила «Своя игра»)
         try:
             await drop_quizzes(self.bot, older_than=24 * 3600)
-            from cogs.operations import local_tz
-            local = datetime.now(local_tz())
-            today = local.strftime("%Y-%m-%d")
-            if db.meta("quiz_on") == "1" and local.hour >= QUIZ_HOUR and db.meta("quiz_day") != today \
-                    and colosseum_channel(self.bot):
-                db.set_meta("quiz_day", today)
-                await post_quiz(self.bot)
         except Exception:
-            log.exception("Вопрос дня")
+            log.exception("Уборка вопроса дня")
 
     @ticker.before_loop
     async def before_ticker(self) -> None:
@@ -1240,16 +1154,6 @@ class Colosseum(commands.Cog):
         where = await arena_thread(self.bot, repost=True)
         await interaction.followup.send(f"✅ Арена Колизея: {where.mention}" if where else
                                         "⚠️ Не удалось создать ветку арены.", ephemeral=True)
-
-    @app_commands.command(name="вопрос_дня", description="Опубликовать вопрос дня сейчас (командование)")
-    @app_commands.guild_only()
-    async def quiz_now(self, interaction: discord.Interaction) -> None:
-        if not can_create(interaction.user):
-            await say(interaction, "⛔ Недостаточно прав.")
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        err = await post_quiz(self.bot)
-        await interaction.followup.send(err or "✅ Вопрос опубликован.", ephemeral=True)
 
     @app_commands.command(name="дуэль", description="Вызвать легионера на дуэль")
     @app_commands.describe(соперник="Кого вызываешь")

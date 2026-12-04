@@ -19,7 +19,7 @@ class Base:
         Base._n+=1; s.id=Base._n; s.name=name; s.msgs=[]; s.last_message_id=None
     async def send(s, content=None, **k):
         m=Msg(s, content, k.get("embed"), k.get("view")); s.msgs.append(m); s.last_message_id=m.id
-        log.append(("send", s.name, (content or (k.get("embed").title if k.get("embed") else ""))[:70])); return m
+        log.append(("send", s.name, (content or ((k.get("embed").title or k.get("embed").description or "") if k.get("embed") else ""))[:70])); return m
     async def create_thread(s, name, **k):
         t=Thread(name, s); chans[t.id]=t; log.append(("create_thread", s.name, name, str(k.get("type")))); return t
     def history(s, limit=5, **k):

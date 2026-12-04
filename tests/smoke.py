@@ -39,6 +39,7 @@ import cogs.warehouses as W  # noqa: E402
 import cogs.registration as RG  # noqa: E402
 import cogs.forum as FO  # noqa: E402
 import cogs.colosseum as C  # noqa: E402
+import cogs.certamen as CE  # noqa: E402
 
 RESULTS = []
 
@@ -51,6 +52,10 @@ def fresh() -> None:
     P.db = P.DB(P.DB_PATH)
     W.db = W.DB(W.DB_PATH)
     C.db = C.DB(C.DB_PATH)
+    CE.db = CE.DB(CE.DB_PATH)
+    CE.GAME = None
+    CE.WRITE_LOCK = asyncio.Lock()
+    CE.START_LOCK = asyncio.Lock()
     for k in ("SECRETARIUM_CHANNEL_ID", "SENATE_CHANNEL_ID", "FABRUM_ROLE_ID", "LEGATE_ROLE_ID", "WARDEN_ROLE_ID",
               "MEMBER_ROLE_ID", "ALLY_ROLE_ID", "NEWCOMER_ROLE_ID", "PRINCEPS_ROLE_ID", "CONSUL_ROLE_ID"):
         setattr(config, k, 0)
@@ -768,6 +773,137 @@ async def t_clans():
     clans.append(dict(clans[-1], id=99, invite="https://discord.gg/zzz", added_at=clans[-1].get("added_at", 0) + 1))
     CL.save(clans)
     assert await CL.dedupe(cl) == 1 and len(CL.load()) == n
+
+
+# ---------------- своя игра ----------------
+
+@check("Своя игра: проверка ответов (регистр, ё, опечатки, числа, варианты)")
+async def t_cert_match():
+    ok = CE.is_correct
+    assert ok("ромул", "Ромул") and ok("  РОМУЛ  ", "Ромул") and ok("Юлий   цезарь", "Юлий Цезарь")
+    assert ok("цезарь", "Юлий Цезарь", ["Цезарь"]) and ok("это Цезарь", "Цезарь")
+    assert ok("753 до н.э.", "753") and ok("в 476 году", "476") and not ok("477", "476")
+    assert not ok("753 или 509", "753") and not ok("цезарь, помпей", "Цезарь")
+    assert ok("при Каннах", "Канны") and ok("Ганибал", "Ганнибал") and ok("gladius", "Гладиус", "gladius")
+    assert ok("двое", "2", ["два", "двое"]) and ok("2", "2", ["два"]) and ok("Тиберии", "Тиберий")
+    assert not ok("Ромул", "Ромул Августул", ["Августул"]) and not ok("", "Рим") and not ok("Нерон", "Тит")
+    assert ok("Колизеи", "Колизей") and ok("пётр", "Петр") and not ok("август", "Ромул Августул", ["Августул"]) and ok("Сенат и народ Рима!", "Сенат и народ Рима")
+    # весь встроенный банк: ответ и все варианты принимаются сами собой
+    for cat, d, text, answer, alts in CE.BANK:
+        assert cat in CE.CATEGORIES and d in (1, 2, 3), text
+        for v in [answer, *alts]:
+            assert ok(v, answer, alts), (text, v)
+    assert len({t for _, _, t, _, _ in CE.BANK}) == len(CE.BANK) >= 120
+    assert CE.db.q("SELECT COUNT(*) AS n FROM questions")[0]["n"] == len(CE.BANK)
+    assert CE.db.seed() == 0  # повторный запуск не задваивает
+
+
+@check("Своя игра: очки — первый +3, другие +1, одно сообщение на игрока, порядок по времени и id")
+async def t_cert_score():
+    from datetime import datetime, timedelta, timezone
+    t = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    s = lambda sec: t + timedelta(seconds=sec)
+    res = CE.score([(s(2), 50, 1, "Рим"), (s(1), 40, 2, "Афины"), (s(3), 70, 3, "рим"), (s(3), 60, 4, "РИМ"),
+                    (s(4), 80, 1, "Рим")], "Рим")
+    pts = {r["user_id"]: r["points"] for r in res}
+    assert pts == {1: 3, 2: 0, 4: 1, 3: 1}, pts
+    assert [r["user_id"] for r in res] == [2, 1, 4, 3]
+    # приём сообщений: до вопроса, после 10 с, второе сообщение и боты — не считаются
+    th = F.Thread("игра", Text("колизей"))
+    g = CE.Game(1, th)
+    CE.GAME = g
+    g.q_msg_id, g.deadline, g.accepting = 100, s(10), True
+    m = lambda mid, uid, sec, bot=False: types.SimpleNamespace(
+        id=mid, created_at=s(sec), channel=th, content="x", author=types.SimpleNamespace(id=uid, bot=bot))
+    assert not CE.take(m(99, 1, 0)) and CE.take(m(101, 1, 1)) and not CE.take(m(102, 1, 2))
+    assert not CE.take(m(103, 2, 11)) and not CE.take(m(104, 3, 1, bot=True)) and CE.take(m(105, 2, 9))
+    g.accepting = False
+    assert not CE.take(m(106, 4, 1))
+    # повторная запись того же вопроса не удваивает очки
+    sid = CE.db.x("INSERT INTO sessions (status, qids, started_at) VALUES ('running', '[]', 0)")
+    r = [{"user_id": 1, "message_id": 1, "text": "x", "correct": 1, "points": 3, "ts": s(1)}]
+    await CE.save_question(sid, 0, 1, r, s(0))
+    await CE.save_question(sid, 0, 1, r, s(0))
+    assert CE.db.q("SELECT SUM(points) AS p FROM answers")[0]["p"] == 3
+
+
+@check("Своя игра: ветка, 10 вопросов, итоги, победитель, рейтинг, запрет второй игры, закрытие ветки")
+async def t_cert_game():
+    from datetime import datetime, timezone
+    col = Text("колизей")
+    F.chans[col.id] = col
+    C.db.set_meta("channel_id", str(col.id))
+    cl = F.client()
+    old = (CE.START_DELAY, CE.ANSWER_TIME, CE.GRACE, CE.PAUSE, CE.ARCHIVE_AFTER)
+    CE.START_DELAY, CE.ANSWER_TIME, CE.GRACE, CE.PAUSE, CE.ARCHIVE_AFTER = 0, 0.25, 0.05, 0, 0
+    F.Msg.created_at = property(lambda m: datetime.now(timezone.utc))
+    try:
+        user = types.SimpleNamespace(id=1, display_name="A")
+        thread, err = await CE.start_game(cl, user)
+        assert err is None and "Certamen Sapientiae" in thread.name, err
+        _, err2 = await CE.start_game(cl, user, privileged=True)
+        assert err2 and "уже идёт" in err2
+        n, seen = 10 ** 9, set()
+        while CE.GAME is not None:
+            g = CE.GAME
+            if g.accepting and g.q_msg_id not in seen:
+                seen.add(g.q_msg_id)
+                for uid, txt in ((1, g.q["answer"]), (2, g.q["answer"].upper()), (3, "не знаю"), (1, "ещё")):
+                    n += 1
+                    CE.take(types.SimpleNamespace(id=n, created_at=datetime.now(timezone.utc), channel=g.thread,
+                                                  content=txt, author=types.SimpleNamespace(id=uid, bot=False)))
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert len(seen) == 10
+        sess = CE.db.q("SELECT * FROM sessions")[0]
+        assert sess["status"] == "done" and sess["q_done"] == 10 and sess["winner_id"] == 1, sess
+        top = CE.standings()
+        assert [(r["user_id"], r["points"], r["wins"]) for r in top] == [(1, 30, 1), (2, 10, 0), (3, 0, 0)], top
+        assert any(e[0] == "thread-edit" and e[2].get("archived") for e in F.log), "ветка не закрыта"
+        assert any(e[0] == "send" and "итоги" in e[2] for e in F.log)
+        assert "ЗНАТОКОВ" in C.top_embeds()[1].title
+        _, err3 = await CE.start_game(cl, types.SimpleNamespace(id=5))
+        assert err3 and "Следующая игра" in err3
+        assert CE.db.q("SELECT COUNT(*) AS n FROM questions WHERE uses = 1")[0]["n"] == 10
+    finally:
+        CE.START_DELAY, CE.ANSWER_TIME, CE.GRACE, CE.PAUSE, CE.ARCHIVE_AFTER = old
+        del F.Msg.created_at
+
+
+@check("Своя игра: после перезапуска — продолжение или итоги; стоп; правка очков")
+async def t_cert_recover():
+    import json, time as _t
+    old = (CE.PAUSE, CE.ARCHIVE_AFTER)
+    CE.PAUSE, CE.ARCHIVE_AFTER = 0, 0
+    try:
+        cl = F.client()
+        q = json.dumps(CE.pick_questions())
+        assert len(json.loads(q)) == 10
+        # ветки больше нет и сыграно 3 вопроса — итоги без победителя, очки остаются
+        a = CE.db.x("INSERT INTO sessions (status, thread_id, qids, q_done, started_at) VALUES "
+                    "('running', 424242, ?, 3, ?)", (q, int(_t.time())))
+        CE.db.x("INSERT INTO answers (session_id, q_index, user_id, correct, points, ms) VALUES (?, 0, 7, 1, 3, 100)", (a,))
+        # ветка жива, все вопросы уже сыграны — доигрывается и засчитывается
+        th = F.Thread("игра", Text("колизей"))
+        F.chans[th.id] = th
+        b = CE.db.x("INSERT INTO sessions (status, thread_id, qids, q_done, started_at) VALUES "
+                    "('running', ?, ?, 10, ?)", (th.id, q, int(_t.time())))
+        CE.db.x("INSERT INTO answers (session_id, q_index, user_id, correct, points, ms) VALUES (?, 1, 8, 1, 3, 50)", (b,))
+        await CE.recover(cl)
+        await CE.recover(cl)  # повторный вызов ничего не ломает
+        for _ in range(50):
+            if CE.GAME is None:
+                break
+            await asyncio.sleep(0.02)
+        sa, sb = CE.db.session(a), CE.db.session(b)
+        assert sa["status"] == "interrupted" and sa["winner_id"] is None, sa
+        assert sb["status"] == "done" and sb["winner_id"] == 8, sb
+        assert CE.db.q("SELECT points FROM participants WHERE session_id = ? AND user_id = 7", (a,))[0]["points"] == 3
+        assert "нет" in await CE.stop_game(cl, types.SimpleNamespace(display_name="X"))
+        CE.db.x("INSERT INTO adjustments (user_id, delta, ts) VALUES (7, 5, 0)")
+        assert [(r["user_id"], r["points"]) for r in CE.standings()][:2] == [(7, 8), (8, 3)]
+    finally:
+        CE.PAUSE, CE.ARCHIVE_AFTER = old
 
 
 @check("Все модули загружаются в бота")
