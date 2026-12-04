@@ -7,6 +7,7 @@
 🏹 Пилум пробивает 🛡️ Щит, 🛡️ Щит блокирует ⚔️ Удар; ярость открывает 💥 Добить. До 10 раундов,
 минута на ход. Почти вровень — решает суд толпы в Арене. Под итогом — кнопка «🔁 Реванш».
 🦁 Лев — бой с ботом для тренировки, на рейтинг не влияет. Механика — cogs/gladiators.py.
+Ставки на бои и призы турниров в денариях — cogs/treasury.py.
 
 Титулы по победам: Тирон → Гладиатор → Ветеран арены → Примус палус → Легенда Колизея.
 Турниры: объявляют Принцепс, Консулы, Сенат; победитель получает роль «Чемпион Арены».
@@ -29,6 +30,7 @@ from discord.ext import commands, tasks
 import config
 from cogs.util import connect_db, get_thread, SqlMixin
 from cogs import gladiators as G
+from cogs import treasury as T
 from cogs.consulate import can_create, has_any, is_admin, legion_roles
 
 log = logging.getLogger("colosseum")
@@ -365,6 +367,7 @@ class Duel:
         self.f: dict[int, G.Fighter] = {}
         self.best = (0, "")
         self.rounds = 0
+        self.fid: Optional[int] = None    # ставки на этот бой (cogs/treasury.py)
 
     @property
     def fa(self) -> G.Fighter:
@@ -406,6 +409,8 @@ class Duel:
         last = None
         for rnd in range(1, MAX_ROUNDS + 1):
             self.rounds = rnd
+            if rnd == 2:
+                await T.close_bets(self.client, self.fid)
             self.moves = {uid: "tangled" for uid in self.humans if self.f[uid].tangled}
             self.ready = asyncio.Event()
             tell, planned = "", None
@@ -689,6 +694,11 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
     busy.update(ids)
     try:
         duel = Duel(client, a, b, thread, tournament_id)
+        if b is not None:
+            try:
+                duel.fid = await T.open_bets(client, a, b)
+            except Exception as e:
+                log.warning("Ставки на бой: %s", e)
         intro = (f"🦁 Решётка поднимается — на **{a.display_name}** выходит лев!" if b is None
                  else f"⚔️ **{a.display_name}** против **{b.display_name}**! Да начнётся бой!")
         await thread.send(intro + "\n⚔️ Удар бьёт 🏹 Пилум · 🏹 Пилум пробивает 🛡️ Щит · 🛡️ Щит блокирует ⚔️ Удар.\n"
@@ -697,6 +707,10 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
         verdict = ""
         if crowd:
             winner, verdict = await crowd_judgment(client, duel)
+        try:
+            await T.settle(client, duel.fid, winner)
+        except Exception as e:
+            log.warning("Расчёт ставок: %s", e)
         if b is None:
             add_lion_fight(a.id, winner == a.id)
         else:
@@ -863,7 +877,8 @@ def arena_embed(viewer: discord.abc.User) -> discord.Embed:
     w, l, d = db.record(viewer.id)
     lw, lf = lion_record(viewer.id)
     e.add_field(name="Ты", value=f"{w} побед · {l} пораж. · {d} ничьих · {title_for(w) or 'ещё без титула'}"
-                                 + (f"\n🦁 Львов повержено: {lw} из {lf}" if lf else ""), inline=False)
+                                 + (f"\n🦁 Львов повержено: {lw} из {lf}" if lf else "")
+                                 + (f"\n👛 {T.money(T.balance(viewer.id))}" if T.db is not None else ""), inline=False)
     champ = db.meta("champion")
     if champ:
         e.add_field(name="👑 Чемпион Арены", value=f"<@{champ}>", inline=False)
@@ -882,6 +897,9 @@ def t_embed(t: dict) -> discord.Embed:
         names = " ".join(("" if p["alive"] or t["status"] == "signup" else "~~") + f"<@{p['user_id']}>"
                          + ("" if p["alive"] or t["status"] == "signup" else "~~") for p in players)
         lines.append(names[:1500])
+    prize = T.tprize_line(t["id"])
+    if prize:
+        lines.append(prize)
     if t["winner_id"]:
         lines.append(f"\n👑 Победитель: <@{t['winner_id']}> — **{CHAMPION_ROLE}**!")
     return discord.Embed(title=f"🦁 ТУРНИР: {t['name']}", description="\n".join(lines),
@@ -909,14 +927,20 @@ class TButton(discord.ui.DynamicItem[discord.ui.Button], template=r"tour:(?P<tid
             if not is_legion(interaction.user):
                 await say(interaction, "⛔ На арену выходят легионеры.")
                 return
+            ok, note = await T.join_fee(t["id"], interaction.user.id)
+            if not ok:
+                await say(interaction, f"💰 Не хватает денариев на взнос. {note}")
+                return
             db.x("INSERT OR IGNORE INTO t_players (tournament_id, user_id) VALUES (?, ?)", (t["id"], interaction.user.id))
         elif self.act == "leave":
             db.x("DELETE FROM t_players WHERE tournament_id = ? AND user_id = ?", (t["id"], interaction.user.id))
+            await T.leave_fee(t["id"], interaction.user.id)
         elif self.act == "cancel":
             if interaction.user.id != t["author_id"] and not can_create(interaction.user):
                 await say(interaction, "⛔ Отменить может организатор.")
                 return
             db.x("UPDATE tournaments SET status = 'cancelled' WHERE id = ?", (t["id"],))
+            await T.cancel_fees(t["id"])
             if isinstance(interaction.channel, discord.Thread):
                 from cogs.janitor import later_channel
                 later_channel(interaction.channel.id, 3600)
@@ -981,6 +1005,8 @@ class TournamentSetupView(discord.ui.View):
         self.name = "Игры в честь Легиона"
         self.day = 0          # смещение в днях от сегодня
         self.time: Optional[str] = None   # "HH:MM" или "+15" / "+60"
+        self.fee = 0
+        self.prize = 0
         self.done = False
         today = datetime.now(self.tz)
         days = []
@@ -1014,8 +1040,9 @@ class TournamentSetupView(discord.ui.View):
         ts = self.starts_at()
         when = f"<t:{ts}:F> (<t:{ts}:R>)" if ts else "выберите время"
         warn = "\n⚠️ Это время уже прошло — выберите другое." if ts and ts <= time.time() else ""
-        return (f"🦁 **{self.name}**\nСтарт: {when}{warn}\n\n"
-                "Выберите день и время, при желании смените название, и нажмите «Объявить».")
+        money = f"\n💰 Взнос: {T.money(self.fee)} · фонд казны: {T.money(self.prize)}" if self.fee or self.prize else ""
+        return (f"🦁 **{self.name}**\nСтарт: {when}{warn}{money}\n\n"
+                "Выберите день, время, при желании — взнос и приз, и нажмите «Объявить».")
 
     @discord.ui.select(placeholder="День", options=[discord.SelectOption(label="—")], row=0)
     async def day_select(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
@@ -1031,11 +1058,27 @@ class TournamentSetupView(discord.ui.View):
             o.default = o.value == select.values[0]
         await interaction.response.edit_message(content=self.summary(), view=self)
 
-    @discord.ui.button(label="Название", emoji="✏️", style=discord.ButtonStyle.secondary, row=2)
+    @discord.ui.select(placeholder="💰 Взнос участника (по умолчанию — без взноса)", row=2, options=[
+        discord.SelectOption(label="Без взноса" if v == 0 else f"Взнос {v} денариев", value=str(v)) for v in T.FEES])
+    async def fee_select(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
+        self.fee = int(select.values[0])
+        for o in select.options:
+            o.default = o.value == select.values[0]
+        await interaction.response.edit_message(content=self.summary(), view=self)
+
+    @discord.ui.select(placeholder="👑 Приз из казны (по умолчанию — без приза)", row=3, options=[
+        discord.SelectOption(label="Без приза казны" if v == 0 else f"Приз {v} денариев", value=str(v)) for v in T.PRIZES])
+    async def prize_select(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
+        self.prize = int(select.values[0])
+        for o in select.options:
+            o.default = o.value == select.values[0]
+        await interaction.response.edit_message(content=self.summary(), view=self)
+
+    @discord.ui.button(label="Название", emoji="✏️", style=discord.ButtonStyle.secondary, row=4)
     async def rename(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_modal(TournamentNameModal(self))
 
-    @discord.ui.button(label="Объявить", emoji="🦁", style=discord.ButtonStyle.success, row=2)
+    @discord.ui.button(label="Объявить", emoji="🦁", style=discord.ButtonStyle.success, row=4)
     async def publish(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if self.done:
             return
@@ -1057,6 +1100,8 @@ class TournamentSetupView(discord.ui.View):
             where = channel
         tid = db.x("INSERT INTO tournaments (name, channel_id, starts_at, author_id) VALUES (?, ?, ?, ?)",
                    (self.name, where.id, starts, interaction.user.id))
+        if self.fee or self.prize:
+            T.set_tprize(tid, self.fee, self.prize)
         t = db.q("SELECT * FROM tournaments WHERE id = ?", (tid,))[0]
         ping = f"<@&{config.MEMBER_ROLE_ID}>" if config.MEMBER_ROLE_ID else None
         msg = await where.send(content=ping, embed=t_embed(t), view=t_view(t),
@@ -1187,6 +1232,9 @@ async def finish_tournament(client: discord.Client, tid: int, winner_id: int) ->
     except discord.HTTPException:
         note = "\n(роль выдать не удалось — проверьте права бота «Управлять ролями»)"
     db.set_meta("champion", str(winner_id))
+    prize = await T.pay_prize(tid, winner_id)
+    if prize:
+        note += f"\n💰 Призовой фонд **{T.money(prize)}** — победителю!"
     await refresh_t(client, tid)
     rounds = []
     for r in range(1, t["round"] + 1):
@@ -1281,6 +1329,7 @@ class ColosseumPanel(discord.ui.View):
     @discord.ui.select(placeholder="🏟️ Колизей…", custom_id="col:menu", options=[
         discord.SelectOption(label="Арена — лучшие бойцы", value="arena", emoji="🏆"),
         discord.SelectOption(label="Рейтинг знатоков", value="scholars", emoji="🧠"),
+        discord.SelectOption(label="Богачи и мой кошелёк", value="rich", emoji="💰"),
         discord.SelectOption(label="Объявить турнир (командование)", value="tournament", emoji="🦁"),
         discord.SelectOption(label="Добавить вопрос (командование)", value="addq", emoji="➕"),
     ])
@@ -1288,6 +1337,8 @@ class ColosseumPanel(discord.ui.View):
         choice = select.values[0]
         if choice == "arena":
             await say(interaction, embed=arena_embed(interaction.user))
+        elif choice == "rich":
+            await say(interaction, embed=T.rich_embed(interaction.user))
         elif choice == "scholars":
             from cogs import certamen
             await say(interaction, embed=certamen.rating_embed(interaction.user))
@@ -1333,6 +1384,7 @@ class Colosseum(commands.Cog):
             channel = self.bot.get_channel(t["channel_id"])
             if len(players) < 2:
                 db.x("UPDATE tournaments SET status = 'cancelled' WHERE id = ?", (t["id"],))
+                await T.cancel_fees(t["id"])
                 await refresh_t(self.bot, t["id"])
                 if channel:
                     from cogs.janitor import later, later_channel

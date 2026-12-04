@@ -40,6 +40,7 @@ import cogs.registration as RG  # noqa: E402
 import cogs.forum as FO  # noqa: E402
 import cogs.colosseum as C  # noqa: E402
 import cogs.certamen as CE  # noqa: E402
+import cogs.treasury as TR  # noqa: E402
 
 RESULTS = []
 
@@ -53,6 +54,8 @@ def fresh() -> None:
     W.db = W.DB(W.DB_PATH)
     C.db = C.DB(C.DB_PATH)
     CE.db = CE.DB(CE.DB_PATH)
+    TR.db = TR.DB(TR.DB_PATH)
+    TR.LOCK = asyncio.Lock()
     CE.GAME = None
     CE.WRITE_LOCK = asyncio.Lock()
     CE.START_LOCK = asyncio.Lock()
@@ -1063,6 +1066,67 @@ async def t_duel_flow():
         assert "только бойцы" in str(r.sent)
     finally:
         C.MOVE_TIMEOUT, C.CLASS_TIMEOUT, C.ROUND_PAUSE, C.CROWD_TIME = old
+
+
+@check("Казна: жалование по званию, переводы, ставки на бой, взносы и призы турниров")
+async def t_treasury():
+    import time as _t
+    config.PRINCEPS_ROLE_ID, config.LEGATE_ROLE_ID, config.MEMBER_ROLE_ID = 50, 52, 40
+    config.CENTURION_ROLE_ID = 0
+    role = lambda i: types.SimpleNamespace(id=i, name="")
+    mem = lambda i, *r: types.SimpleNamespace(id=i, bot=False, roles=[role(x) for x in r], display_name=f"u{i}")
+    guild = types.SimpleNamespace(members=[mem(1, 40, 52), mem(2, 40), mem(3, 1), mem(4, 50, 40),
+                                           types.SimpleNamespace(id=5, bot=True, roles=[role(40)])])
+    cl = F.client(guild)
+    assert TR.rank_of(guild.members[0]) == "legate" and TR.rank_of(guild.members[2]) is None
+    count, total = await TR.pay_salaries(cl)
+    assert (count, total) == (3, 150 + 50 + 300), (count, total)
+    assert TR.balance(1) == 150 and TR.balance(3) == 0
+    # следующая выплата — воскресенье 18:00, всегда в будущем
+    nxt = TR.next_payday(_t.time())
+    assert nxt > _t.time() and nxt - _t.time() <= 7 * 86400
+    # переводы и штрафы не уводят в минус
+    assert TR.transfer(1, 2, 100) and TR.balance(1) == 50 and TR.balance(2) == 150
+    assert not TR.transfer(1, 2, 51) and TR.balance(1) == 50
+    assert not TR.change(3, -1, "fine")
+    # ставки: банк делят угадавшие пропорционально
+    col = Text("колизей")
+    F.chans[col.id] = col
+    C.db.set_meta("channel_id", str(col.id))
+    a, b = mem(11, 40), mem(12, 40)
+    fid = await TR.open_bets(cl, a, b)
+    assert fid
+    assert (await TR.place_bet(fid, 11, 11, 10))[0] is False          # боец на себя
+    assert (await TR.place_bet(fid, 2, 11, 100))[0]
+    assert (await TR.place_bet(fid, 4, 11, 50))[0]
+    assert (await TR.place_bet(fid, 1, 12, 50))[0]
+    assert (await TR.place_bet(fid, 1, 11, 10))[0] is False           # сменить сторону нельзя
+    assert (await TR.place_bet(fid, 3, 12, 10))[0] is False           # нет денег
+    assert (await TR.place_bet(fid, 4, 11, 2))[0] is False            # меньше минимума
+    await TR.close_bets(cl, fid)
+    assert (await TR.place_bet(fid, 4, 11, 10))[0] is False           # закрыты
+    await TR.settle(cl, fid, 11)
+    await TR.settle(cl, fid, 11)                                       # повтор ничего не меняет
+    assert TR.balance(2) == 50 + 133 and TR.balance(4) == 250 + 67 and TR.balance(1) == 0, \
+        (TR.balance(2), TR.balance(4), TR.balance(1))
+    # ничья и перезапуск — возврат
+    fid2 = await TR.open_bets(cl, a, b)
+    await TR.place_bet(fid2, 2, 11, 40)
+    await TR.settle(cl, fid2, None)
+    assert TR.balance(2) == 183
+    fid3 = await TR.open_bets(cl, a, b)
+    await TR.place_bet(fid3, 2, 12, 30)
+    TR.STARTED = int(_t.time()) + 1
+    assert TR.balance(2) == 153 and await TR.refund_unfinished(cl) == 1 and TR.balance(2) == 183
+    # турнир: взнос, выход, приз
+    TR.set_tprize(77, 25, 100)
+    assert (await TR.join_fee(77, 3))[0] is False
+    assert (await TR.join_fee(77, 2))[0] and (await TR.join_fee(77, 2))[0] and TR.balance(2) == 158
+    assert (await TR.join_fee(77, 4))[0]
+    await TR.leave_fee(77, 4)
+    assert TR.balance(4) == 317 and TR.pool(77) == 125 and "125" in TR.tprize_line(77)
+    assert await TR.pay_prize(77, 2) == 125 and await TR.pay_prize(77, 2) == 0 and TR.balance(2) == 283
+    assert "u" in TR.wallet_embed(guild.members[1]).title and TR.rich_embed().description
 
 
 @check("Все модули загружаются в бота")
