@@ -488,12 +488,41 @@ def report(text: str, extra: Optional[list[tuple[str, int]]] = None) -> discord.
     return e
 
 
-QUICK_SUPPLY = ["762", "792", "9mm", "127", "145", "20mm", "30mm", "40mm", "68mm", "120mm", "150mm", "250mm",
-                "mortar", "rpg", "aprpg", "mammon", "tremola", "shirts", "bandage", "plasma", "trauma", "msupp",
-                "gasmask", "filter", "smoke"]
-QUICK_OTHER = ["v:hatchet", "v:falchion", "v:scorpion", "v:xiphos", "v:actaeon", "v:hauler", "m:lance36", "m:hasta",
-               "m:sarissa", "m:ares", "m:conqueror", "m:trident", "m:titan", "v:charon", "m:cmats", "m:pcmats",
-               "m:scmats", "m:concrete", "m:am3", "m:am4", "m:am5", "m:coke", "m:petrol", "m:bmats", "m:rmats"]
+# Категории калькулятора: кнопка → два списка (по 25) с количеством
+CATEGORIES = {
+    "supply": ("Снабжение", "📦", [
+        ("Боеприпасы", "ящиков", ["762", "792", "9mm", "8mm", "127", "44", "buck", "145", "20mm", "30mm", "40mm", "68mm",
+                                  "120mm", "150mm", "250mm", "fury", "mortar", "shrap", "flare", "rpg", "aprpg", "arcrpg",
+                                  "mammon", "tremola", "bomastone"]),
+        ("Снаряжение и медицина", "ящиков", ["shirts", "bandage", "plasma", "fak", "trauma", "msupp", "gasmask", "filter",
+                                             "smoke", "sandbag", "wire", "beam", "shovel", "sledge", "wrench", "binos",
+                                             "radio", "tripod", "bucket", "greenash", "sticky", "ignifist", "hydra",
+                                             "havoc", "detonator"])]),
+    "arms": ("Оружие и форма", "🔫", [
+        ("Оружие", "ящиков", ["argenti", "volta", "fuscina", "catena", "omen", "dragonfly", "lionclaw", "pitchgun", "dusk",
+                              "catara", "gast", "cometa", "venom", "bane", "lunaire", "typhon", "daucus", "lamentum",
+                              "fissura", "flamer", "flamerammo", "cremari", "eleos", "buckhorn", "flightmask"]),
+        ("Форма, морское и прочее", "ящиков", ["rucksack", "grenadier", "topcoat", "oilcoat", "medicuni", "officialis",
+                                               "recon", "remex", "tankman", "flak", "aa950", "absol", "hullbreaker",
+                                               "kappa", "buoy", "torpedo", "shatter", "siren", "listening", "radiopack",
+                                               "windsock"])]),
+    "vehicles": ("Техника", "🚜", [
+        ("Наземная (гараж)", "штук", ["v:" + k for k in ("caster", "koronides", "tisiphone", "falchion", "bardiche",
+                                                         "nemesis", "ram", "acheron", "sagittarii", "hatchet", "sagaris",
+                                                         "scorpion", "javelin", "hauler", "atlas", "salus", "chariot",
+                                                         "stolon", "actaeon", "xiphos", "argonaut", "crane", "flatbed",
+                                                         "rig", "tumblebox")]),
+        ("Танки и флот", "штук", ["m:lance36", "m:hasta", "m:sarissa", "m:ares", "m:ballista", "m:doru", "m:titan",
+                                  "m:poseidon", "m:conqueror", "m:trident", "m:bluefin", "m:bowhead", "m:longhook",
+                                  "m:tummler", "v:charon", "v:strider", "v:lucian", "v:sombre", "v:bellweather",
+                                  "v:aquatipper", "v:ironship", "v:krokodil", "v:grouper", "v:interceptor",
+                                  "m:lampades"])]),
+    "mats": ("Материалы", "⚙️", [
+        ("Материалы", "штук", ["m:" + k for k in ("bmats", "emats", "hemats", "rmats", "cmats", "pcmats", "scmats",
+                                                  "am1", "am2", "am3", "am4", "am5", "concrete", "gravel", "pipe",
+                                                  "alloys", "rmatl", "hull", "plating", "turbine", "thermal")]),
+        ("Топливо и кокс", "литров (кокс — штук)", ["m:coke", "m:petrol", "m:heavy_oil", "m:enriched", "m:diesel"])]),
+}
 
 
 def _quick_label(key: str) -> str:
@@ -502,7 +531,11 @@ def _quick_label(key: str) -> str:
     if key.startswith("m:"):
         name = MATS[key[2:]][0].lstrip("⚓🛡️ ")
         return name + (" (л)" if key[2:] in LIQUID else "")
-    return DEFAULT[key][0] + " (ящ.)"
+    return DEFAULT[key][0]
+
+
+def _valid(key: str) -> bool:
+    return (key[2:] in VEHICLES) if key.startswith("v:") else (key[2:] in MATS) if key.startswith("m:") else key in DEFAULT
 
 
 def _count(text: str) -> int:
@@ -511,34 +544,69 @@ def _count(text: str) -> int:
     return max(1, min(int(m.group(0)), 999999)) if m else 1
 
 
-class CalcModal(discord.ui.Modal, title="🧮 Калькулятор"):
-    """Выбрать из списка (и сколько) и/или вписать свой список — всё складывается."""
+class CategoryModal(discord.ui.Modal):
+    """Окно категории: два списка, у каждого — сколько. Выбранное добавляется в общий расчёт."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.supply = discord.ui.Select(placeholder="Снабжение…", required=False, options=[
-            discord.SelectOption(label=_quick_label(k)[:100], value=k) for k in QUICK_SUPPLY if k in DEFAULT])
-        self.add_item(discord.ui.Label(text="Снабжение — из списка", component=self.supply))
-        self.supply_n = discord.ui.TextInput(label="Сколько ящиков", required=False, max_length=7, placeholder="10")
-        self.add_item(self.supply_n)
-        self.other = discord.ui.Select(placeholder="Техника, корабли, материалы…", required=False, options=[
-            discord.SelectOption(label=_quick_label(k)[:100], value=k) for k in QUICK_OTHER])
-        self.add_item(discord.ui.Label(text="Техника и материалы — из списка", component=self.other))
-        self.other_n = discord.ui.TextInput(label="Сколько штук (жидкости — литров)", required=False, max_length=7,
-                                            placeholder="1")
-        self.add_item(self.other_n)
-        self.items = discord.ui.TextInput(label="…или впишите список", style=discord.TextStyle.paragraph,
-                                          max_length=1000, required=False,
-                                          placeholder="25 рубашек\n10 ящиков 7.62\n2 хатчета, 5 мешков бетона, 3 AM IV")
-        self.add_item(self.items)
+    def __init__(self, view: "CalcView", cat: str) -> None:
+        name, _, groups = CATEGORIES[cat]
+        super().__init__(title=f"🧮 {name}")
+        self.view, self.pairs = view, []
+        for label, unit, keys in groups:
+            pick = discord.ui.Select(placeholder=f"{label}…", required=False, options=[
+                discord.SelectOption(label=_quick_label(k)[:100], value=k) for k in keys if _valid(k)][:25])
+            self.add_item(discord.ui.Label(text=label, component=pick))
+            n = discord.ui.TextInput(label=f"Сколько {unit}"[:45], required=False, max_length=7, placeholder="1")
+            self.add_item(n)
+            self.pairs.append((pick, n))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        extra = []
-        if self.supply.values:
-            extra.append((self.supply.values[0], _count(self.supply_n.value or "1")))
-        if self.other.values:
-            extra.append((self.other.values[0], _count(self.other_n.value or "1")))
-        await interaction.response.send_message(embed=report(self.items.value, extra), ephemeral=True, delete_after=600)
+        for pick, n in self.pairs:
+            if pick.values:
+                self.view.add(pick.values[0], _count(n.value or "1"))
+        await interaction.response.edit_message(embed=self.view.embed(), view=self.view)
+
+
+class CalcView(discord.ui.View):
+    """Калькулятор по категориям: выбранное копится и считается вместе (Снабжение + Техника + Материалы…)."""
+
+    def __init__(self) -> None:
+        super().__init__(timeout=1800)
+        self.cart: list[tuple[str, int]] = []
+        for cat, (name, emoji, _) in CATEGORIES.items():
+            button = discord.ui.Button(label=name, emoji=emoji, style=discord.ButtonStyle.primary)
+            button.callback = self._opener(cat)
+            self.add_item(button)
+        reset = discord.ui.Button(label="Сбросить", emoji="🗑️", style=discord.ButtonStyle.secondary, row=1)
+        reset.callback = self._reset
+        self.add_item(reset)
+
+    def add(self, key: str, n: int) -> None:
+        for i, (k, old) in enumerate(self.cart):
+            if k == key:
+                self.cart[i] = (k, old + n)
+                return
+        self.cart.append((key, n))
+
+    def embed(self) -> discord.Embed:
+        if not self.cart:
+            return discord.Embed(title="🧮 Калькулятор", color=discord.Color.orange(), description=(
+                "Выберите категорию ниже — в окне отметьте, что и сколько.\n"
+                "Всё выбранное складывается в один расчёт: можно добавить снабжение, потом технику и материалы."))
+        return report("", list(self.cart))
+
+    def _opener(self, cat: str):
+        async def open_modal(interaction: discord.Interaction) -> None:
+            await interaction.response.send_modal(CategoryModal(self, cat))
+        return open_modal
+
+    async def _reset(self, interaction: discord.Interaction) -> None:
+        self.cart.clear()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+
+async def open_calculator(interaction: discord.Interaction) -> None:
+    view = CalcView()
+    await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True, delete_after=840)
 
 
 def is_princeps(member) -> bool:
@@ -556,7 +624,7 @@ class Calc(commands.Cog):
         if список:
             await interaction.response.send_message(embed=report(список), ephemeral=True, delete_after=600)
         else:
-            await interaction.response.send_modal(CalcModal())
+            await open_calculator(interaction)
 
     @app_commands.command(name="цена", description="Поправить цену ящика на заводе (после патча)")
     @app_commands.describe(предмет="Что поправить", бматы="Бматы за ящик", эматы="Эматы за ящик",

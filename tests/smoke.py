@@ -253,9 +253,16 @@ async def t_calc():
     CA._save(CA.PRICES_FILE, {"shirts": {"b": 100}})
     assert "3 300 бматов" in CA.report("25 рубашек, 10 ящиков 7.62").description
     assert not P.db.open_orders()  # заказ не создаётся
-    assert len(CA.CalcModal().items.placeholder) <= 100
-    cm = CA.CalcModal()
-    assert len(cm.supply.options) == 25 and len(cm.other.options) == 25
+    cv = CA.CalcView()
+    for cat in CA.CATEGORIES:
+        cm = CA.CategoryModal(cv, cat)
+        assert all(0 < len(p.options) <= 25 for p, _ in cm.pairs) and len(cm.children) == 4
+    cm = CA.CategoryModal(cv, "supply")
+    cm.pairs[0][0]._values, cm.pairs[0][1]._value = ["762"], "10"
+    cm.pairs[1][0]._values, cm.pairs[1][1]._value = [], ""
+    await cm.on_submit(inter(types.SimpleNamespace(id=1, roles=[]), F.client()))
+    cv.add("m:concrete", 5)
+    assert cv.cart == [("762", 10), ("m:concrete", 5)] and "Бетон" in cv.embed().description
     d = CA.report("2 хатчета", [("762", 10), ("m:concrete", 5)]).description
     assert "7.62мм — 10 ящ." in d and "Бетон" in d and "Hatchet" in d, d
     v = CA.report("2 хатчета, фальшион").description

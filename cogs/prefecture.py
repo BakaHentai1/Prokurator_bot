@@ -1189,8 +1189,8 @@ class PrefecturePanel(discord.ui.View):
         if not is_worker(interaction.user):
             await no_rights(interaction)
             return
-        from cogs.calc import CalcModal
-        await interaction.response.send_modal(CalcModal())
+        from cogs.calc import open_calculator
+        await open_calculator(interaction)
 
     async def artillery(self, interaction: discord.Interaction) -> None:
         """«💥 Урон» — сколько попаданий любым оружием по любой цели (данные AedileBot)."""
