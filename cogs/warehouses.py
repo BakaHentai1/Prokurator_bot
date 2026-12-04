@@ -813,24 +813,17 @@ async def update_lists(client: discord.Client) -> None:
     if officer_ch:
         targets[officer_ch] = [w for w in active if w["category"] == "officer"]
     veh_ch = vehicle_channel_id()
+    targets[config.SECRETARIUM_CHANNEL_ID] += vehicles  # техника — только в общем списке, не в Префектуре
     if veh_ch and veh_ch != config.SECRETARIUM_CHANNEL_ID:
-        targets[veh_ch] = vehicles
-    else:
-        targets[config.SECRETARIUM_CHANNEL_ID] += vehicles
+        await _drop_vehicle_list(client)
     for cid, items in targets.items():
         if not cid:
             continue
         channel = client.get_channel(cid)
-        if cid == veh_ch and cid != config.SECRETARIUM_CHANNEL_ID:
-            try:  # техника — в ветке панели Префектуры
-                from cogs.prefecture import lists_target
-                channel = await lists_target(client) or channel
-            except Exception:
-                pass
         if channel is None:
             continue
         title = "🎖️ Офицерские склады" if cid == officer_ch and cid != config.SECRETARIUM_CHANNEL_ID \
-            else "🚜 Техника" if cid == veh_ch and cid != config.SECRETARIUM_CHANNEL_ID else "📋 Склады Легиона"
+            else "📋 Склады Легиона"
         embeds = list_embeds(items, title)
         key = f"list:{channel.id}"
         row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
@@ -850,6 +843,30 @@ async def update_lists(client: discord.Client) -> None:
             continue
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, str(msg.id)))
         db.conn.commit()
+
+
+async def _drop_vehicle_list(client: discord.Client) -> None:
+    """Список «🚜 Техника» в ветке панели Префектуры больше не нужен — удалить его один раз."""
+    try:
+        from cogs.prefecture import lists_target
+        channel = await lists_target(client)
+    except Exception:
+        return
+    if channel is None:
+        return
+    key = f"list:{channel.id}"
+    row = db.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    if not row:
+        return
+    try:
+        await channel.get_partial_message(int(row[0])).delete()
+    except discord.NotFound:
+        pass
+    except discord.HTTPException as e:
+        log.warning("Список техники в Префектуре не удалён: %s", e)
+        return
+    db.conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+    db.conn.commit()
 
 
 async def repost_list(client: discord.Client, channel_id: int) -> None:
