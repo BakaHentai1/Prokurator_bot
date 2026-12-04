@@ -1059,6 +1059,46 @@ async def t_duel_flow():
         assert v.verdict()[0] is None
         win, line = await C.crowd_judgment(cl, d)
         assert win is None and "молчат" in line
+        # таблица матчей: оба боя записаны, новые — сверху
+        logged = C.load_log()
+        assert len(logged) == 2 and logged[0]["kind"] == "lion" and logged[1]["kind"] == "duel"
+        me = C.matches_embed()
+        assert me.description.count("\n") == 1 and "Лев" in me.description and "Марк" in me.description
+        assert "📜" in C.top_embeds()[-1].title
+        # карточка раунда: кто что сделал и сколько нанёс
+        d.moves = {11: "strike"}
+        pend = d.card(3)
+        assert "✅ Марк" in pend.description and "⌛ Луций" in pend.description
+        res = d.card(3, {"text": "удар", "dealt": {11: 18, 12: 0}, "moves": {11: "strike", 12: "tangled"}})
+        vals = [f.value for f in res.fields]
+        assert "Удар" in vals[0] and "**18**" in vals[0] and "В сети" in vals[1] and "**0**" in vals[1]
+        # союзник может выйти на арену; роль «Гладиатор» — с правами только на Колизей
+        orig = C.has_any
+        config.ALLY_ROLE_ID = 61
+        C.has_any = lambda m, roles: any(r.id in roles for r in getattr(m, "roles", []))
+        try:
+            ally = types.SimpleNamespace(roles=[types.SimpleNamespace(id=61, name="Союзник")])
+            glad = types.SimpleNamespace(roles=[types.SimpleNamespace(id=5, name="Гладиатор")])
+            assert C.is_fighter(ally) and C.is_fighter(glad)
+            assert not C.is_fighter(types.SimpleNamespace(roles=[types.SimpleNamespace(id=1, name="Плебей")]))
+        finally:
+            C.has_any = orig
+            config.ALLY_ROLE_ID = 0
+        perms = []
+
+        async def set_permissions(role, **k):
+            perms.append((role.name, k))
+        col.set_permissions = set_permissions
+
+        async def create_role(**k):
+            r = types.SimpleNamespace(id=777, name=k["name"], permissions=k["permissions"])
+            guild.roles.append(r)
+            return r
+        guild = types.SimpleNamespace(roles=[], create_role=create_role)
+        role = await C.gladiator_role(cl, guild)
+        assert role.name == "Гладиатор" and role.permissions.value == 0
+        assert perms and perms[0][1]["view_channel"] and perms[0][1]["send_messages_in_threads"]
+        assert (await C.gladiator_role(cl, guild)) is role and len(perms) == 1  # второй раз — без изменений
         rb = C.RematchButton(11, 12)
         assert rb.item.custom_id == "col:rematch:11:12" and C.RematchButton(11, 0).item.label.startswith("Ещё")
         r = Resp()

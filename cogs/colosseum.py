@@ -8,6 +8,8 @@
 минута на ход. Почти вровень — решает суд толпы в Арене. Под итогом — кнопка «🔁 Реванш».
 🦁 Лев — бой с ботом для тренировки, на рейтинг не влияет. Механика — cogs/gladiators.py.
 Ставки на бои и призы турниров в денариях — cogs/treasury.py.
+Союзников тоже можно вызывать. Все бойцы получают роль «Гладиатор» — она открывает только Колизей.
+Под рейтингами в Арене — таблица 10 последних боёв (data/arena_log.json).
 
 Титулы по победам: Тирон → Гладиатор → Ветеран арены → Примус палус → Легенда Колизея.
 Турниры: объявляют Принцепс, Консулы, Сенат; победитель получает роль «Чемпион Арены».
@@ -15,6 +17,7 @@
 /колизей — закреплённая панель. Данные — в отдельном файле data/colosseum.db.
 """
 import asyncio
+import json
 import logging
 import random
 import sqlite3
@@ -40,6 +43,8 @@ MAX_ROUNDS = 10
 MOVE_TIMEOUT = 60
 INVITE_TIMEOUT = 300
 CHAMPION_ROLE = "Чемпион Арены"
+GLADIATOR_ROLE = "Гладиатор"          # даёт доступ только в Колизей; выдаётся всем, кто бился на арене
+LOG_FILE: Path = config.DATA_DIR / "arena_log.json"   # последние бои для таблицы матчей
 
 TITLES = [(50, "👑 Легенда Колизея"), (30, "🦁 Примус палус"), (15, "🗡️ Ветеран арены"),
           (5, "⚔️ Гладиатор"), (1, "🔰 Тирон")]
@@ -268,6 +273,95 @@ def is_legion(member: discord.abc.User) -> bool:
     return is_admin(member) or has_any(member, legion_roles())
 
 
+def is_gladiator(member) -> bool:
+    return any(r.name == GLADIATOR_ROLE for r in getattr(member, "roles", []))
+
+
+def is_ally(member) -> bool:
+    return bool(config.ALLY_ROLE_ID) and has_any(member, {config.ALLY_ROLE_ID})
+
+
+def is_fighter(member) -> bool:
+    """Кто выходит на арену: легионеры, союзники и все, у кого уже есть роль «Гладиатор»."""
+    return is_legion(member) or is_ally(member) or is_gladiator(member)
+
+
+async def gladiator_role(client: discord.Client, guild) -> Optional[discord.Role]:
+    """Роль «Гладиатор» без общих прав: видит и пишет только в Колизее (права на самом канале)."""
+    if guild is None or not hasattr(guild, "roles"):
+        return None
+    role = discord.utils.get(guild.roles, name=GLADIATOR_ROLE)
+    try:
+        if role is None:
+            role = await guild.create_role(name=GLADIATOR_ROLE, permissions=discord.Permissions.none(),
+                                           colour=discord.Colour.dark_red(), reason="Бойцы арены")
+        channel = colosseum_channel(client)
+        if channel is not None and db.meta("gladiator_overwrite") != str(role.id):
+            await channel.set_permissions(role, view_channel=True, send_messages=True, read_message_history=True,
+                                          send_messages_in_threads=True, attach_files=True, embed_links=True,
+                                          add_reactions=True, reason="Гладиаторы видят Колизей")
+            db.set_meta("gladiator_overwrite", str(role.id))
+    except discord.HTTPException as e:
+        log.warning("Роль «Гладиатор»: %s (нужны права «Управлять ролями» и «Управлять каналами»)", e)
+    return role
+
+
+async def make_gladiators(client: discord.Client, members) -> None:
+    """Всем бойцам — роль «Гладиатор» (у кого её ещё нет)."""
+    members = [m for m in members if m is not None and isinstance(m, discord.Member) and not m.bot
+               and not is_gladiator(m)]
+    if not members:
+        return
+    role = await gladiator_role(client, members[0].guild)
+    if role is None:
+        return
+    for m in members:
+        try:
+            await m.add_roles(role, reason="Бился на арене Колизея")
+        except discord.HTTPException as e:
+            log.warning("Роль «Гладиатор» для %s: %s", m, e)
+
+
+# ---------- таблица матчей ----------
+
+def load_log() -> list[dict]:
+    try:
+        return json.loads(LOG_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def add_log(entry: dict) -> None:
+    rows = (load_log() + [entry])[-50:]
+    try:
+        LOG_FILE.parent.mkdir(exist_ok=True)
+        LOG_FILE.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    except OSError as e:
+        log.warning("Таблица матчей: %s", e)
+
+
+def matches_embed() -> discord.Embed:
+    """10 последних боёв: кто, каким классом, итог и короткое описание."""
+    from cogs.operations import local_tz
+    lines = []
+    for r in reversed(load_log()[-10:]):
+        when = datetime.fromtimestamp(r["ts"], local_tz()).strftime("%d.%m %H:%M")
+        kind = {"lion": "🦁", "tour": "🦁🏆"}.get(r.get("kind"), "⚔️")
+        a, b = f"{r['a_cls']} {r['a']}", f"{r['b_cls']} {r['b']}"
+        if r.get("winner") == "a":
+            res = f"**{a}** ➜ {b}"
+        elif r.get("winner") == "b":
+            res = f"{a} ➜ **{b}**" if r.get("kind") != "lion" else f"{a} ✖ {b}"
+        else:
+            res = f"{a} 🤝 {b}"
+        extra = f" · {r['note']}" if r.get("note") else ""
+        lines.append(f"`{when}` {kind} {res} · {r['rounds']} р., {r['score']}{extra}")
+    e = discord.Embed(title="📜 Последние бои", color=discord.Color.dark_red(),
+                      description="\n".join(lines) or "Боёв ещё не было.")
+    e.set_footer(text="Жирным — победитель · ➜ кто кого одолел · 🤝 ничья")
+    return e
+
+
 async def say(interaction: discord.Interaction, text: str = None, **kw) -> None:
     kw.setdefault("ephemeral", True)
     kw.setdefault("allowed_mentions", discord.AllowedMentions.none())
@@ -347,6 +441,8 @@ class MoveView(discord.ui.View):
             await say(interaction, f"{G.MOVES[key][0]} Ход принят: **{G.MOVES[key][1]}**.")
             if all(h in d.moves for h in d.humans):
                 d.ready.set()
+            else:
+                await d.show_pending()     # сопернику видно: «✅ ход сделан» (но не какой)
         return cb
 
 
@@ -368,6 +464,9 @@ class Duel:
         self.best = (0, "")
         self.rounds = 0
         self.fid: Optional[int] = None    # ставки на этот бой (cogs/treasury.py)
+        self.round_msg = None
+        self.tell = ""
+        self.deadline = 0
 
     @property
     def fa(self) -> G.Fighter:
@@ -380,6 +479,35 @@ class Duel:
     def bars(self) -> str:
         return f"{G.bar(self.fa)}\n{G.bar(self.fb)}"
 
+    def card(self, rnd: int, result: Optional[dict] = None) -> discord.Embed:
+        """Карточка раунда: до ходов — кто уже сходил; после — кто что сделал и сколько урона нанёс."""
+        fighters = (self.fa, self.fb)
+        if result is None:
+            wait = " · ".join(f"{'✅' if f.id in self.moves else '⌛'} {f.name}"
+                              for f in fighters if not f.lion)
+            e = discord.Embed(title=f"⚔️ Раунд {rnd} — выбирайте ход", color=discord.Color.dark_red(),
+                              description=(f"{self.tell}\n\n" if self.tell else "")
+                              + f"{wait}\n⏳ Ход — <t:{self.deadline}:R>")
+            for f in fighters:
+                e.add_field(name=f.title, value=G.status(f), inline=True)
+            return e
+        e = discord.Embed(title=f"⚔️ Раунд {rnd} — итог", color=discord.Color.orange(),
+                          description=result["text"])
+        for f in fighters:
+            m = result["moves"][f.id]
+            move = "🕸️ В сети — пропуск хода" if m == "tangled" else f"{G.MOVES[m][0]} {G.MOVES[m][1]}"
+            dealt = result["dealt"][f.id]
+            e.add_field(name=f.title, inline=True,
+                        value=f"Ход: **{move}**\nНанёс урона: **{dealt}**\n{G.status(f)}")
+        return e
+
+    async def show_pending(self) -> None:
+        if self.round_msg is not None:
+            try:
+                await self.round_msg.edit(embed=self.card(self.rounds))
+            except discord.HTTPException:
+                pass
+
     async def _wait(self, timeout: float) -> None:
         try:
             await asyncio.wait_for(self.ready.wait(), timeout=timeout)
@@ -389,9 +517,10 @@ class Duel:
     async def pick_classes(self) -> None:
         self.ready = asyncio.Event()
         view = ClassView(self)
-        msg = await self.thread.send(
-            f"**Выберите класс гладиатора** ({CLASS_TIMEOUT} с, иначе — случайный):\n"
-            + "\n".join(G.class_line(k) for k in G.CLASSES), view=view)
+        msg = await self.thread.send(embed=discord.Embed(
+            title="🏛️ Выберите класс гладиатора", color=discord.Color.dark_red(),
+            description="\n".join(G.class_line(k) for k in G.CLASSES)
+            + f"\n\n⏳ {CLASS_TIMEOUT} с, иначе — случайный."), view=view)
         await self._wait(CLASS_TIMEOUT)
         view.stop()
         for uid in self.humans:
@@ -401,7 +530,11 @@ class Duel:
             self.f[LION_ID] = G.make(LION_ID, "Лев", "lion")
         else:
             self.f[self.b.id] = G.make(self.b.id, self.b.display_name, self.classes[self.b.id])
-        await msg.edit(content=f"{self.fa.title}  ⚔️  {self.fb.title}\n{self.bars()}", view=None)
+        e = discord.Embed(title=f"{self.fa.title}  ⚔️  {self.fb.title}", color=discord.Color.dark_red())
+        for f in (self.fa, self.fb):
+            e.add_field(name=f.title, value=G.class_line(f.cls) if not f.lion else
+                        "140 HP · раненый бьёт сильнее · иногда выдаёт свой ход повадкой", inline=False)
+        await msg.edit(embed=e, view=None)
 
     async def run(self) -> tuple[Optional[int], bool]:
         """Проводит бой. Возвращает (победитель или None, нужен ли суд толпы)."""
@@ -413,28 +546,31 @@ class Duel:
                 await T.close_bets(self.client, self.fid)
             self.moves = {uid: "tangled" for uid in self.humans if self.f[uid].tangled}
             self.ready = asyncio.Event()
-            tell, planned = "", None
+            planned = None
+            self.tell = ""
             if self.lion:
                 planned = G.lion_move(last)
-                hint = G.lion_tell(planned)
-                tell = f"\n{hint}" if hint else ""
+                self.tell = G.lion_tell(planned) or ""
+            self.deadline = int(time.time()) + int(MOVE_TIMEOUT)
             view = MoveView(self)
-            msg = await self.thread.send(f"**Раунд {rnd}** — выбирайте ход (минута)!{tell}\n{self.bars()}",
-                                         view=view)
+            msg = await self.thread.send(embed=self.card(rnd), view=view)
+            self.round_msg = msg
             if not all(h in self.moves for h in self.humans):
                 await self._wait(MOVE_TIMEOUT)
             view.stop()
+            self.round_msg = None
             for uid in self.humans:
                 self.moves.setdefault(uid, random.choice(G.BASIC))
             ma = self.moves[self.a.id]
             mb = planned if self.lion else self.moves[self.b.id]
             last = ma
-            before = self.fa.hp + self.fb.hp
+            hp_a, hp_b = self.fa.hp, self.fb.hp
             text = G.resolve(self.fa, self.fb, ma, mb)
-            if before - self.fa.hp - self.fb.hp > self.best[0]:
-                self.best = (before - self.fa.hp - self.fb.hp, text.splitlines()[0])
-            await msg.edit(content=f"**Раунд {rnd}:** {move_icon(ma)} vs {move_icon(mb)}\n{text}\n{self.bars()}",
-                           view=None)
+            dealt = {self.fa.id: hp_b - self.fb.hp, self.fb.id: hp_a - self.fa.hp}
+            if max(dealt.values()) > self.best[0]:
+                self.best = (max(dealt.values()), text.splitlines()[0])
+            await msg.edit(embed=self.card(rnd, {"text": text, "dealt": dealt,
+                                                 "moves": {self.fa.id: ma, self.fb.id: mb}}), view=None)
             if self.fa.hp <= 0 or self.fb.hp <= 0:
                 break
             await asyncio.sleep(ROUND_PAUSE)
@@ -572,8 +708,8 @@ def add_lion_fight(uid: int, won: bool) -> None:
 
 async def fight_lion(interaction: discord.Interaction) -> None:
     a = interaction.user
-    if not is_legion(a):
-        await say(interaction, "⛔ На арену выходят легионеры.")
+    if not is_fighter(a):
+        await say(interaction, "⛔ На арену выходят легионеры, союзники и гладиаторы.")
         return
     if a.id in busy:
         await say(interaction, "Ты уже на арене!")
@@ -719,6 +855,22 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                  (a.id, b.id, winner, "win" if winner else "draw", duel.rounds, max(duel.fa.hp, 0),
                   max(duel.fb.hp, 0), tournament_id, int(time.time())))
         text = duel.summary(winner) + (f"\n⚖️ {verdict}" if verdict else "")
+        note = []
+        if verdict:
+            note.append("⚖️ суд толпы")
+        if duel.fa.stats["finishers"] or duel.fb.stats["finishers"]:
+            note.append("💥 добивание")
+        if duel.fa.stats["nets"] or duel.fb.stats["nets"]:
+            note.append("🕸️ сеть")
+        if duel.best[0] >= 35:
+            note.append(f"удар на {duel.best[0]}")
+        add_log({"ts": int(time.time()), "kind": "lion" if b is None else ("tour" if tournament_id else "duel"),
+                 "a": a.display_name, "b": b.display_name if b is not None else "Лев",
+                 "a_cls": G.CLASSES[duel.fa.cls]["emoji"], "b_cls": "🦁" if b is None else G.CLASSES[duel.fb.cls]["emoji"],
+                 "winner": "a" if winner == a.id else ("b" if winner is not None else None),
+                 "rounds": duel.rounds, "score": f"{max(duel.fa.hp, 0)}:{max(duel.fb.hp, 0)} HP",
+                 "note": ", ".join(note)})
+        await make_gladiators(client, [a, b])
         await thread.send(text + "\n\n*Ветка закроется через 20 секунд.*")
         if tournament_id is not None:  # итог — в ветку турнира (уберётся после финала)
             t = db.q("SELECT channel_id FROM tournaments WHERE id = ?", (tournament_id,))
@@ -800,13 +952,15 @@ async def challenge(interaction: discord.Interaction, b: discord.abc.User, edit:
     if b.bot or b.id == a.id:
         await reply("Выбери живого соперника. 🙂")
         return
-    if not isinstance(b, discord.Member) or not is_legion(b):
-        await reply("Вызывать можно только легионеров.")
+    if not isinstance(b, discord.Member) or not is_fighter(b):
+        await reply("Вызывать можно легионеров, союзников и гладиаторов.")
         return
     if a.id in busy or b.id in busy:
         await reply("Кто-то из вас уже на арене. Подожди конца боя.")
         return
     channel = colosseum_channel(interaction.client) or interaction.channel
+    if not is_legion(b):  # союзнику сразу — роль «Гладиатор», иначе он не увидит ветку боя
+        await make_gladiators(interaction.client, [b])
     try:
         thread = await make_thread(channel, a, b, f"⚔️ {a.display_name} vs {b.display_name}")
     except discord.HTTPException:
@@ -825,7 +979,7 @@ class ChallengeView(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=300)
 
-    @discord.ui.select(cls=discord.ui.UserSelect, placeholder="Кого вызываешь на бой?")
+    @discord.ui.select(cls=discord.ui.UserSelect, placeholder="Кого вызываешь: легионер, союзник или гладиатор?")
     async def pick(self, interaction: discord.Interaction, select: discord.ui.UserSelect) -> None:
         await challenge(interaction, select.values[0], edit=True)
 
@@ -852,7 +1006,7 @@ def top_embed() -> discord.Embed:
 
 
 def top_embeds() -> list[discord.Embed]:
-    """Под панелью арены: рейтинг бойцов, под ним — рейтинг знатоков (своя игра)."""
+    """Под панелью арены: рейтинг бойцов, под ним — рейтинг знатоков (своя игра) и таблица последних боёв."""
     embeds = [top_embed()]
     try:
         from cogs import certamen
@@ -860,6 +1014,7 @@ def top_embeds() -> list[discord.Embed]:
             embeds.append(certamen.rating_embed())
     except Exception as e:
         log.warning("Рейтинг знатоков: %s", e)
+    embeds.append(matches_embed())
     return embeds
 
 
@@ -924,8 +1079,8 @@ class TButton(discord.ui.DynamicItem[discord.ui.Button], template=r"tour:(?P<tid
             return
         t = t[0]
         if self.act == "join":
-            if not is_legion(interaction.user):
-                await say(interaction, "⛔ На арену выходят легионеры.")
+            if not is_fighter(interaction.user):
+                await say(interaction, "⛔ На арену выходят легионеры, союзники и гладиаторы.")
                 return
             ok, note = await T.join_fee(t["id"], interaction.user.id)
             if not ok:
@@ -1302,8 +1457,8 @@ class ColosseumPanel(discord.ui.View):
 
     @discord.ui.button(label="Вызвать на дуэль", emoji="⚔️", style=discord.ButtonStyle.danger, custom_id="col:duel")
     async def duel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not is_legion(interaction.user):
-            await say(interaction, "⛔ На арену выходят легионеры.")
+        if not is_fighter(interaction.user):
+            await say(interaction, "⛔ На арену выходят легионеры, союзники и гладиаторы.")
             return
         if interaction.user.id in busy:
             await say(interaction, "Ты уже на арене!")
@@ -1328,6 +1483,7 @@ class ColosseumPanel(discord.ui.View):
 
     @discord.ui.select(placeholder="🏟️ Колизей…", custom_id="col:menu", options=[
         discord.SelectOption(label="Арена — лучшие бойцы", value="arena", emoji="🏆"),
+        discord.SelectOption(label="Последние бои", value="matches", emoji="📜"),
         discord.SelectOption(label="Рейтинг знатоков", value="scholars", emoji="🧠"),
         discord.SelectOption(label="Богачи и мой кошелёк", value="rich", emoji="💰"),
         discord.SelectOption(label="Объявить турнир (командование)", value="tournament", emoji="🦁"),
@@ -1337,6 +1493,8 @@ class ColosseumPanel(discord.ui.View):
         choice = select.values[0]
         if choice == "arena":
             await say(interaction, embed=arena_embed(interaction.user))
+        elif choice == "matches":
+            await say(interaction, embed=matches_embed())
         elif choice == "rich":
             await say(interaction, embed=T.rich_embed(interaction.user))
         elif choice == "scholars":
@@ -1441,8 +1599,8 @@ class Colosseum(commands.Cog):
     @app_commands.describe(соперник="Кого вызываешь")
     @app_commands.guild_only()
     async def duel_cmd(self, interaction: discord.Interaction, соперник: discord.Member) -> None:
-        if not is_legion(interaction.user):
-            await say(interaction, "⛔ На арену выходят легионеры.")
+        if not is_fighter(interaction.user):
+            await say(interaction, "⛔ На арену выходят легионеры, союзники и гладиаторы.")
             return
         await challenge(interaction, соперник, edit=False)
 

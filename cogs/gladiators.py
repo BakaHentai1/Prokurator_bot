@@ -230,6 +230,21 @@ def winner_of(a: Fighter, b: Fighter, close: int = 10) -> tuple[Optional[int], b
     return (a.id if a.hp > b.hp else b.id), False
 
 
+def hearts(f: Fighter) -> str:
+    filled = round(max(f.hp, 0) / f.max_hp * 10)
+    return f"{'❤️' * filled}{'🖤' * (10 - filled)} **{max(f.hp, 0)}**/{f.max_hp}"
+
+
+def status(f: Fighter) -> str:
+    """Здоровье, ярость и сеть — для карточки раунда."""
+    lines = [hearts(f)]
+    if not f.lion:
+        lines.append(f"🔥 Ярость {f.rage}/{RAGE_MAX}" + (" — **💥 можно добить!**" if f.can_finish() else ""))
+    if f.tangled:
+        lines.append("🕸️ В сети — пропустит ход")
+    return "\n".join(lines)
+
+
 def bar(f: Fighter) -> str:
     filled = round(max(f.hp, 0) / f.max_hp * 10)
     rage = "" if f.lion else f" · 🔥{f.rage}" + (" **💥 готов!**" if f.can_finish() else "")
