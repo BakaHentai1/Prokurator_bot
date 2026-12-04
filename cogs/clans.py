@@ -108,7 +108,7 @@ class AddClanModal(discord.ui.Modal, title="Добавить клан"):
         thread = await refresh(interaction.client)
         if thread is not None:
             try:  # карточка клана: шапка + приглашение (Discord покажет кнопку «Присоединиться»)
-                msg = await thread.send(content=clan["invite"], embed=clan_embed(clan))
+                msg = await thread.send(content=clan["invite"])  # только карточка Discord с «Перейти на сервер»
                 clan["msg"] = msg.id
             except discord.HTTPException as e:
                 log.warning("Карточка клана не отправлена: %s", e)
@@ -178,7 +178,7 @@ class ClansPanel(discord.ui.View):
             c.update({k: v for k, v in info.items() if k != "invite"})
             if thread is not None and c.get("msg"):
                 try:
-                    await thread.get_partial_message(c["msg"]).edit(content=c["invite"], embed=clan_embed(c))
+                    await thread.get_partial_message(c["msg"]).edit(content=c["invite"], embed=None)
                 except discord.NotFound:
                     c.pop("msg", None)
                 except discord.HTTPException:
@@ -190,9 +190,35 @@ class ClansPanel(discord.ui.View):
 
 
 class Clans(commands.Cog):
-    pass  # ветку создаёт и держит panels.Panels (ключ "clans")
+    """Ветку создаёт и держит panels.Panels (ключ "clans"). Здесь — разовая чистка старых карточек."""
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.done = False
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Карточки кланов: только приглашение (карточка Discord с кнопкой), без нашей вставки — один раз."""
+        if self.done:
+            return
+        self.done = True
+        flag = config.DATA_DIR / "clans_cards_v2"
+        if flag.exists() or not load():
+            return
+        from cogs.panels import _get
+        from cogs.util import get_thread
+        thread = await get_thread(self.bot, _get("clans").get("thread"))
+        if thread is None:
+            return
+        for c in load():
+            if c.get("msg"):
+                try:
+                    await thread.get_partial_message(c["msg"]).edit(content=c["invite"], embed=None)
+                except discord.HTTPException:
+                    pass
+        flag.write_text("1", encoding="utf-8")
 
 
 async def setup(bot: commands.Bot) -> None:
     bot.add_view(ClansPanel())
-    await bot.add_cog(Clans())
+    await bot.add_cog(Clans(bot))
