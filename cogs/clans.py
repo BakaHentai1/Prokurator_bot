@@ -22,6 +22,17 @@ log = logging.getLogger("clans")
 FILE = config.DATA_DIR / "clans.json"
 SIGIL_GUILD_ID = 1016647837745946625          # The Colonial Sigil — главный сервер Колонии
 SIGIL_CODES = ("colonialsigil", "sigil", "thecolonialsigil", "colonial-sigil")
+RU_GUILD_ID = 109778223776202752              # Foxhole Russian — всегда вторым
+# Закреплённые серверы: место в списке (0 — первый), подпись, как искать приглашение, запасная ссылка
+PINNED = {
+    SIGIL_GUILD_ID: {"rank": 0, "name": "The Colonial Sigil",
+                     "desc": "Главный сервер Колонии: кланы, помощь ветеранов, техи войны", "codes": SIGIL_CODES,
+                     "fallback": "https://discord.com/servers/the-colonial-sigil-1016647837745946625"},
+    RU_GUILD_ID: {"rank": 1, "name": "Foxhole Russian", "desc": "🇷🇺 Русскоязычное сообщество Foxhole",
+                  "codes": ("foxhole-russian", "foxholerussian", "foxhole-ru", "fhru"),
+                  "fallback": "https://discord.com/servers/foxhole-russian-109778223776202752"},
+}
+DISCOVERY_RE = re.compile(r"(?:discord\.com/servers/|discord\.gg/)([a-z0-9-]*?-?(\d{17,20}))(?![\d])", re.I)
 INVITE_RE = re.compile(r"(?:https?://)?(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)/([A-Za-z0-9-]+)")
 
 
@@ -31,7 +42,14 @@ def load() -> list[dict]:
         clans = json.loads(FILE.read_text(encoding="utf-8")).get("clans", [])
     except (OSError, ValueError):
         return []
-    return sorted(clans, key=lambda c: not c.get("main"))
+    return sorted(clans, key=rank)
+
+
+def rank(c: dict) -> int:
+    """Место в списке: Sigil — 0, Foxhole Russian — 1, остальные — дальше (в порядке добавления)."""
+    if c.get("guild_id") in PINNED:
+        return PINNED[c["guild_id"]]["rank"]
+    return 0 if c.get("main") else 2
 
 
 def save(clans: list[dict]) -> None:
@@ -51,11 +69,14 @@ def _line(c: dict, prefix: str) -> str:
 
 def table_embed() -> discord.Embed:
     clans = load()
-    main = [c for c in clans if c.get("main")]
-    rest = [c for c in clans if not c.get("main")]
+    main = [c for c in clans if rank(c) == 0]
+    second = [c for c in clans if rank(c) == 1]
+    rest = [c for c in clans if rank(c) >= 2]
     parts = []
     if main:
         parts.append("⭐ **Главный сервер фракции**\n" + "\n".join(_line(c, "") for c in main))
+    if second:
+        parts.append("\n".join(_line(c, "") for c in second))
     if rest:
         parts.append("🛡️ **Кланы и коалиции**\n" + "\n".join(_line(c, f"**{i}.** ") for i, c in enumerate(rest, 1)))
     e = discord.Embed(title="🌍 Кланы и коалиции", color=discord.Color.dark_green(),
@@ -67,11 +88,19 @@ def table_embed() -> discord.Embed:
 async def invite_info(client: discord.Client, link: str) -> Optional[dict]:
     """Проверить приглашение и взять с сервера название, иконку, баннер и число участников."""
     m = INVITE_RE.search(link.strip())
-    if not m:
+    disc = DISCOVERY_RE.search(link.strip())
+    if not m and not disc:
         return None
-    try:
-        inv = await client.fetch_invite(m.group(1), with_counts=True)
-    except discord.HTTPException:
+    inv = None
+    if m:
+        try:
+            inv = await client.fetch_invite(m.group(1), with_counts=True)
+        except discord.HTTPException:
+            inv = None
+    if inv is None:
+        if disc:  # ссылка на страницу сервера в каталоге Discord — без проверки, по ID из ссылки
+            return {"invite": f"https://discord.com/servers/{disc.group(1)}", "guild_name": None,
+                    "guild_id": int(disc.group(2)), "icon": None, "banner": None, "members": None}
         return None
     g = inv.guild
     banner = getattr(g, "banner", None) or getattr(g, "splash", None)
@@ -108,23 +137,35 @@ async def repost_cards(client: discord.Client) -> None:
     save(clans)
 
 
-async def ensure_sigil(client: discord.Client) -> bool:
-    """Нет главного сервера — найти приглашение The Colonial Sigil (проверяем по ID сервера) и поставить первым."""
+async def ensure_pinned(client: discord.Client) -> bool:
+    """Закреплённые серверы (Sigil, Foxhole Russian): нет в списке — найти приглашение (проверяем по ID сервера),
+    иначе поставить ссылку на страницу сервера в каталоге Discord. Порядок карточек — по местам."""
     clans = load()
-    if any(c.get("main") for c in clans):
-        return False
-    for code in SIGIL_CODES:
-        info = await invite_info(client, f"https://discord.gg/{code}")
-        if info and info.get("guild_id") == SIGIL_GUILD_ID:
-            clans = [c for c in clans if c.get("guild_id") != SIGIL_GUILD_ID]
-            clans.insert(0, {"id": max([c["id"] for c in clans], default=0) + 1, "name": "The Colonial Sigil",
-                             "desc": "Главный сервер Колонии: кланы, помощь ветеранов, техи войны",
-                             "main": True, "added_at": int(time.time()), **info})
-            save(clans)
-            await repost_cards(client)
-            return True
-    log.info("Sigil: приглашение не найдено — добавьте его кнопкой «➕ Добавить клан» (Главный сервер: Да)")
-    return False
+    have = {c.get("guild_id") for c in clans}
+    added = False
+    for gid, pin in PINNED.items():
+        if gid in have or (pin["rank"] == 0 and any(c.get("main") for c in clans)):
+            continue
+        info = None
+        for code in pin["codes"]:
+            got = await invite_info(client, f"https://discord.gg/{code}")
+            if got and got.get("guild_id") == gid:
+                info = got
+                break
+        if info is None:
+            info = {"invite": pin["fallback"], "guild_name": None, "guild_id": gid, "icon": None, "banner": None,
+                    "members": None}
+            log.info("%s: приглашение не найдено — поставлена ссылка на страницу сервера", pin["name"])
+        clans.append({"id": max([c["id"] for c in clans], default=0) + 1, "name": pin["name"], "desc": pin["desc"],
+                      "main": pin["rank"] == 0, "added_at": int(time.time()), **info})
+        added = True
+    if added:
+        save(clans)
+        await repost_cards(client)
+    return added
+
+
+ensure_sigil = ensure_pinned
 
 
 class AddClanModal(discord.ui.Modal, title="Добавить клан"):
@@ -151,18 +192,24 @@ class AddClanModal(discord.ui.Modal, title="Добавить клан"):
         if any(c["invite"] == info["invite"] for c in clans):
             await interaction.followup.send("Этот клан уже в списке.", ephemeral=True)
             return
+        pin = PINNED.get(info.get("guild_id"))
         main = (self.main.values or ["0"])[0] == "1" or info.get("guild_id") == SIGIL_GUILD_ID
         clan = {"id": max([c["id"] for c in clans], default=0) + 1,
                 "name": self.name.value.strip() or info["guild_name"] or "Клан", "main": main,
                 "desc": self.desc.value.strip(), "added_by": interaction.user.id, "added_at": int(time.time()), **info}
-        if main:  # главный сервер один и всегда первый — карточки перевыкладываются по порядку
-            for c in clans:
-                c.pop("main", None)
+        if pin and not clan["desc"]:
+            clan["desc"] = pin["desc"]
+        if main or pin:  # закреплённые места — карточки перевыкладываются по порядку
+            if main:
+                for c in clans:
+                    c.pop("main", None)
+            clans = [c for c in clans if c.get("guild_id") != info.get("guild_id")]
             clans.insert(0, clan)
             save(clans)
             await repost_cards(interaction.client)
             await refresh(interaction.client)
-            await interaction.followup.send(f"⭐ «{clan['name']}» — главный сервер фракции, стоит первым.", ephemeral=True)
+            place = "первым" if rank(clan) == 0 else "вторым"
+            await interaction.followup.send(f"⭐ «{clan['name']}» закреплён — стоит {place}.", ephemeral=True)
             return
         thread = await refresh(interaction.client)
         if thread is not None:
@@ -262,7 +309,7 @@ class Clans(commands.Cog):
             return
         self.done = True
         try:
-            await ensure_sigil(self.bot)
+            await ensure_pinned(self.bot)
         except Exception:
             log.exception("Sigil")
         flag = config.DATA_DIR / "clans_cards_v2"

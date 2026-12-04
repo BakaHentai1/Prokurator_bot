@@ -753,6 +753,8 @@ async def t_clans():
     assert clans[0]["main"] and clans[0]["name"] == "The Colonial Sigil" and all(c.get("msg") for c in clans)
     d = CL.table_embed().description
     assert d.index("Главный сервер") < d.index("Colonial Sigil") < d.index("Сервер клана"), d
+    assert d.index("Colonial Sigil") < d.index("Русскоязычное сообщество Foxhole") < d.index("Сервер клана"), d
+    assert [CL.rank(c) for c in CL.load()][:2] == [0, 1]
 
 
 @check("Все модули загружаются в бота")
