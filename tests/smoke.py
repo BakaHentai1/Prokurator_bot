@@ -953,6 +953,118 @@ async def t_cert_recover():
         CE.PAUSE, CE.ARCHIVE_AFTER = old
 
 
+@check("Колизей: классы, ярость и добивание, сеть, криты/увороты, лев, суд толпы")
+async def t_gladiators():
+    import random as _r
+    from cogs import gladiators as G
+
+    class Rng:  # управляемая случайность
+        def __init__(self, rnd=0.99, val=None):
+            self.rnd, self.val = rnd, val
+        def random(self):
+            return self.rnd
+        def randint(self, lo, hi):
+            return self.val if self.val is not None else lo
+        def choice(self, seq):
+            return seq[0]
+    assert G.make(1, "A", "murmillo").hp == 105 and G.make(1, "A", "retiarius").hp == 95
+    assert G.make(1, "A", "lion").hp == 140 and G.make(1, "A", "???").cls == "secutor"
+    # секутор: удар +30%
+    a, b = G.make(1, "A", "secutor"), G.make(2, "B", "thrax")
+    G.resolve(a, b, "strike", "pilum", Rng(val=20))
+    assert b.hp == 100 - 26 and b.rage == G.RAGE_HIT
+    # мурмиллон: пилум по щиту слабее; щит-контратака сильнее и копит ярость
+    m, t = G.make(1, "M", "murmillo"), G.make(2, "T", "secutor")
+    G.resolve(m, t, "shield", "pilum", Rng(val=20))
+    assert m.hp == 105 - 14, m.hp
+    G.resolve(m, t, "shield", "strike", Rng(val=10))
+    assert t.hp == 100 - 13 and m.rage == G.RAGE_HIT + G.RAGE_BLOCK
+    G.resolve(m, t, "shield", "strike", Rng(val=10))
+    assert m.can_finish()
+    hp = t.hp
+    txt = G.resolve(m, t, "finisher", "pilum", Rng(val=20))
+    assert "💥" in txt and t.hp == hp - 40 and m.rage == G.RAGE_HIT and m.hp == 77, (t.hp, m.rage, m.hp)
+    hp = t.hp
+    G.resolve(m, t, "finisher", "pilum", Rng(val=20))  # без ярости — обычный удар
+    assert t.hp == hp - 20 and m.stats["finishers"] == 1
+    # фракиец: пилум +25% и без уворота; уворот у остальных
+    x, y = G.make(1, "X", "thrax"), G.make(2, "Y", "secutor")
+    G.resolve(x, y, "pilum", "shield", Rng(rnd=0.25, val=20))
+    assert y.hp == 75, y.hp
+    G.resolve(y, x, "strike", "pilum", Rng(rnd=0.07, val=20))
+    assert x.hp == 100 and x.stats["dodges"] == 1
+    # крит ×1.5
+    c1, c2 = G.make(1, "C", "secutor"), G.make(2, "D", "secutor")
+    G.resolve(c1, c2, "pilum", "shield", Rng(rnd=0.09, val=20))
+    assert c2.hp == 70 and c1.stats["crits"] == 1
+    # ретиарий: сеть — враг пропускает ход и бьёт сам себе только пустоту
+    r, e = G.make(1, "R", "retiarius"), G.make(2, "E", "secutor")
+    txt = G.resolve(r, e, "strike", "pilum", Rng(rnd=0.2, val=20))
+    assert e.tangled and "сеть" in txt
+    hp = e.hp
+    G.resolve(r, e, "pilum", "tangled", Rng(rnd=0.5, val=20))
+    assert e.hp == hp - 20 and not e.tangled and r.hp == 95
+    # итог: почти вровень — суд толпы; явный перевес — победа
+    p1, p2 = G.make(1, "P", "secutor"), G.make(2, "Q", "secutor")
+    p1.hp, p2.hp = 40, 35
+    assert G.winner_of(p1, p2) == (None, True)
+    p2.hp = 0
+    assert G.winner_of(p1, p2) == (1, False)
+    # лев: читает прошлый ход и иногда выдаёт себя
+    assert G.lion_move("strike", Rng(rnd=0.1)) == "shield"
+    assert G.lion_tell("strike", Rng(rnd=0.1)) == G.LION_TELLS["strike"]
+    assert G.lion_tell("strike", Rng(rnd=0.9)) is None
+    for _ in range(300):  # случайные бои никогда не ломаются
+        f1, f2 = G.make(1, "A", _r.choice(list(G.CLASSES))), G.make(2, "B", _r.choice([*G.CLASSES, "lion"]))
+        for _ in range(10):
+            m1 = "finisher" if f1.can_finish() else ("tangled" if f1.tangled else _r.choice(G.BASIC))
+            m2 = "tangled" if f2.tangled else _r.choice(G.BASIC)
+            assert G.resolve(f1, f2, m1, m2)
+            assert 0 <= f1.rage <= G.RAGE_MAX
+
+
+@check("Колизей: бой со львом и дуэль до конца, реванш под итогом, суд толпы")
+async def t_duel_flow():
+    from cogs import gladiators as G
+    col = Text("колизей")
+    F.chans[col.id] = col
+    C.db.set_meta("channel_id", str(col.id))
+    cl = F.client()
+    old = (C.MOVE_TIMEOUT, C.CLASS_TIMEOUT, C.ROUND_PAUSE, C.CROWD_TIME)
+    C.MOVE_TIMEOUT, C.CLASS_TIMEOUT, C.ROUND_PAUSE, C.CROWD_TIME = 0.01, 0.01, 0, 0.01
+    mem = lambda i, n: types.SimpleNamespace(id=i, display_name=n, mention=f"<@{i}>",
+                                             display_avatar=types.SimpleNamespace(url="x"))
+    try:
+        a, b = mem(11, "Марк"), mem(12, "Луций")
+        th = F.Thread("🦁", col)
+        w = await C.run_duel(cl, a, None, th)
+        assert C.lion_record(11)[1] == 1 and (w == 11) == (C.lion_record(11)[0] == 1)
+        sent = [m for t in F.chans.values() for m in getattr(t, "msgs", []) if m.embed and "Лев" in (m.embed.title or "")]
+        assert sent, "итог боя со львом не в Арене"
+        assert 11 not in C.busy
+        th2 = F.Thread("⚔️", col)
+        await C.run_duel(cl, a, b, th2)
+        row = C.db.q("SELECT * FROM duels ORDER BY id DESC LIMIT 1")[0]
+        assert row["a_id"] == 11 and row["result"] in ("win", "draw") and row["rounds"] >= 1
+        # суд толпы
+        d = C.Duel(cl, a, b, th2)
+        d.f = {11: G.make(11, "Марк", "secutor"), 12: G.make(12, "Луций", "thrax")}
+        v = C.CrowdView(d)
+        v.votes = {1: 12, 2: 12, 3: 0}
+        assert v.verdict()[0] == 12
+        v.votes = {1: 11, 2: 0}
+        assert v.verdict()[0] is None
+        win, line = await C.crowd_judgment(cl, d)
+        assert win is None and "молчат" in line
+        rb = C.RematchButton(11, 12)
+        assert rb.item.custom_id == "col:rematch:11:12" and C.RematchButton(11, 0).item.label.startswith("Ещё")
+        r = Resp()
+        await rb.callback(types.SimpleNamespace(user=types.SimpleNamespace(id=99), response=r))
+        assert "только бойцы" in str(r.sent)
+    finally:
+        C.MOVE_TIMEOUT, C.CLASS_TIMEOUT, C.ROUND_PAUSE, C.CROWD_TIME = old
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess
