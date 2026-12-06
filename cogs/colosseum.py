@@ -7,7 +7,7 @@
 🏹 Пилум пробивает 🛡️ Щит, 🛡️ Щит блокирует ⚔️ Удар; ярость открывает 💥 Добить. До 10 раундов,
 минута на ход. Почти вровень — решает суд толпы в Арене. Под итогом — кнопка «🔁 Реванш».
 🦁 Лев — бой с ботом для тренировки, на рейтинг не влияет. Механика — cogs/gladiators.py.
-Ставки на бои и призы турниров в денариях — cogs/treasury.py.
+Ставки на бои и призы турниров в денариях — cogs/treasury.py (пока выключено: модуль не загружается).
 Союзников тоже можно вызывать. Все бойцы получают роль «Гладиатор» — она открывает только Колизей.
 Под рейтингами в Арене — таблица 10 последних боёв (data/arena_log.json).
 
@@ -1192,6 +1192,9 @@ class TournamentSetupView(discord.ui.View):
         self.fee = 0
         self.prize = 0
         self.done = False
+        if T.db is None:  # казна пока выключена — без взносов и призов
+            self.remove_item(self.fee_select)
+            self.remove_item(self.prize_select)
         today = datetime.now(self.tz)
         days = []
         for i in range(7):
@@ -1483,6 +1486,8 @@ async def drop_quizzes(client: discord.Client, older_than: int = 0) -> None:
 class ColosseumPanel(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
+        if T.db is None:  # казна (денарии, ставки) пока выключена — пункт «Богачи» скрыт
+            self.menu.options = [o for o in self.menu.options if o.value != "rich"]
 
     @discord.ui.button(label="Вызвать на дуэль", emoji="⚔️", style=discord.ButtonStyle.danger, custom_id="col:duel")
     async def duel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

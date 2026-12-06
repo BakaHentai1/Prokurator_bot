@@ -81,7 +81,9 @@ def build_help(member: discord.abc.User) -> discord.Embed:
              "💰 Ставки на бои — кнопками на карточке в Арене Колизея (до 2-го раунда); турниры бывают со взносом и призом."]
     if command_staff:
         money.append("⚙️ `/казна` — выдать, снять, жалование, ставка_жалования, выплатить, журнал.")
-    e.add_field(name="🪙 Казна", value="\n".join(money), inline=False)
+    from cogs import treasury
+    if treasury.db is not None:  # казна пока выключена
+        e.add_field(name="🪙 Казна", value="\n".join(money), inline=False)
     e.add_field(name="🏛️ Консулат", value="\n".join(cons), inline=False)
 
     e.add_field(
