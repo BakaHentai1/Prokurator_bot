@@ -1289,7 +1289,6 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
 class Prefecture(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self._reping_soon = False
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -1323,20 +1322,15 @@ class Prefecture(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        """Новый Фабрум (и выше): тихо добавить в ветку панели + оповещение в Префектуре."""
+        """Новый Фабрум (и выше): личный пинг в ветке панели (на 15 минут) + оповещение в Префектуре."""
         if after.guild.id != config.GUILD_ID:
             return
         if has_fabrum_plus(after) and not has_fabrum_plus(before):
             thread = await panel_thread(self.bot)
-            if thread is not None and not self._reping_soon:
-                from cogs.util import in_thread
-                if not await in_thread(thread, after.id):   # новичок — перепинг ролей вместо «добавляет…»
-                    self._reping_soon = True
-                    try:
-                        await asyncio.sleep(5)
-                        await ping_panel_thread(self.bot, thread)
-                    finally:
-                        self._reping_soon = False
+            if thread is not None:
+                from cogs.util import in_thread, ping_users
+                if not await in_thread(thread, after.id):   # позвать лично; через 15 минут пинг удалится
+                    await ping_users(thread, [after.id], "открыта панель Префектуры")
         if not config.FABRUM_ROLE_ID:
             return
         had = any(r.id == config.FABRUM_ROLE_ID for r in before.roles)

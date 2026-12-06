@@ -86,6 +86,24 @@ async def reping(thread, text: str, old_id: Optional[int] = None) -> Optional[in
     return msg.id
 
 
+async def ping_users(thread, user_ids, text: str = "открыт доступ к этой панели", ttl: int = 15 * 60):
+    """Позвать конкретных людей в ветку упоминанием (без «добавляет … к ветке») и убрать пинг через 15 минут.
+    В ветке они остаются за счёт постоянного пинга их ролей."""
+    ids = [int(u) for u in dict.fromkeys(user_ids)]
+    if not ids:
+        return None
+    try:
+        msg = await thread.send("👋 " + " ".join(f"<@{u}>" for u in ids) + f" — {text}.",
+                                allowed_mentions=discord.AllowedMentions(
+                                    users=[discord.Object(id=u) for u in ids], roles=False, everyone=False))
+    except discord.HTTPException as e:
+        log.warning("Пинг в ветке %s не отправлен: %s", getattr(thread, "name", thread), e)
+        return None
+    from cogs.janitor import later
+    later(msg, ttl)
+    return msg
+
+
 async def in_thread(thread, uid: int) -> bool:
     try:
         await thread.fetch_member(uid)

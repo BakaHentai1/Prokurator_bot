@@ -155,9 +155,10 @@ async def sync_members(client: discord.Client, key: str) -> tuple[int, int]:
     _mark(key, inside)
     added = removed = 0
     new = [m.id for m in guild.members if m.id not in inside and m.id not in seen and allowed(key, m)]
-    if new:  # новичков не добавляем по одному — один перепинг ролей
+    if new:  # новичков — одним упоминанием (через 15 минут оно удалится), роли заново не пингуем
+        from cogs.util import ping_users
         _mark(key, new)
-        await reping_panel(client, key, delay=0)
+        await ping_users(thread, new, f"открыта панель {_spec(key)['title']}")
         added = len(new)
     return added, removed
 
@@ -317,10 +318,10 @@ class Panels(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        """Выдали роль — перепинг ролей в ветке панели. Сняли — ничего (из веток не удаляем)."""
+        """Выдали роль — личный пинг в ветке панели (удаляется через 15 минут). Сняли — ничего."""
         if {r.id for r in before.roles} == {r.id for r in after.roles}:
             return
-        from cogs.util import get_thread, in_thread
+        from cogs.util import get_thread, in_thread, ping_users
         for key in KEYS:
             was, now = allowed(key, before), allowed(key, after)
             if was == now:
@@ -329,8 +330,8 @@ class Panels(commands.Cog):
                 continue
             thread = await get_thread(self.bot, _get(key).get("thread"))
             if thread is not None and not await in_thread(thread, after.id):
-                _mark(key, [after.id])
-                asyncio.create_task(reping_panel(self.bot, key))
+                _mark(key, [after.id])     # позвать лично; через 15 минут пинг удалится
+                await ping_users(thread, [after.id], f"открыта панель {_spec(key)['title']}")
 
     @keeper.before_loop
     async def before_keeper(self) -> None:
