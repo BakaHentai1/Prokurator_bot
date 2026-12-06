@@ -884,7 +884,7 @@ async def move_lists_to_thread(client: discord.Client, channel: discord.TextChan
 
 
 
-class OrdersResetModal(discord.ui.Modal, title="⚠️ Сброс заказов и техники"):
+class OrdersResetModal(discord.ui.Modal, title="⚠️ Сброс заказов"):
     confirm = discord.ui.TextInput(label="Для подтверждения напишите: СБРОС", max_length=10)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
@@ -955,10 +955,10 @@ async def reset_orders(client: discord.Client, user: discord.abc.User) -> str:
     try:
         from cogs.consulate import archive
         await archive(client, f"⚠️ <t:{int(time.time())}:f> · {user.mention} выполнил **сброс Префектуры**: "
-                              f"заказов закрыто — {closed}, техники удалено — {vehicles}, веток удалено — {threads}.")
+                              f"заказов закрыто — {closed}, веток удалено — {threads}.")
     except Exception:
         pass
-    return (f"✅ Префектура сброшена: заказов закрыто — **{closed}**, техники удалено — **{vehicles}**, "
+    return (f"✅ Префектура сброшена: заказов закрыто — **{closed}**, "
             f"веток заказов удалено — **{threads}**.") + (f"\n{note}" if note else "") + (
         "\n⚠️ " + "; ".join(veh_errors) if veh_errors else "")
 
@@ -1216,7 +1216,7 @@ class PrefecturePanel(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏭 ПРЕФЕКТУРА",
-        description="Заказы и техника (суперфтанки, эсминцы…): у каждого своя ветка, списки — ниже.",
+        description="Заказы Легиона: у каждого заказа своя ветка, список — ниже.",
         color=discord.Color.orange(),
     )
 
@@ -1230,7 +1230,7 @@ async def ping_panel_thread(client: discord.Client, thread: discord.Thread) -> N
         return
     from cogs.util import reping
     row = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_ping'").fetchone()
-    new = await reping(thread, f"🏛️ {mentions} — здесь панель Префектуры: заказы и техника.", row[0] if row else None)
+    new = await reping(thread, f"🏛️ {mentions} — здесь панель Префектуры: заказы.", row[0] if row else None)
     if new:
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_pinged', '1')")
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_ping', ?)", (str(new),))
@@ -1347,7 +1347,7 @@ class Prefecture(commands.Cog):
             view.add_item(discord.ui.Button(label="Перейти в Префектуру", emoji="🏛️", url=thread.jump_url))
         try:
             await channel.send(f"🔧 {after.mention} повышен до <@&{config.FABRUM_ROLE_ID}>! "
-                               "Добро пожаловать в Префектуру — заказы и техника ждут.",
+                               "Добро пожаловать в Префектуру — заказы ждут.",
                                view=view, allowed_mentions=discord.AllowedMentions(users=True))
         except discord.HTTPException as e:
             log.error("Не удалось оповестить о новом Фабруме: %s", e)
