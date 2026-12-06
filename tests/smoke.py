@@ -170,7 +170,8 @@ async def t_orders():
     await P.order_report(inter(b, cl), oid, "refuse")
     assert P.db.takers(oid) == [] and P.db.get(oid)["status"] == "partial"
     P.db.set(oid, priority="urgent")
-    assert "Приоритет" not in P.order_embed(P.db.get(oid)).description
+    assert "Наивысший" in P.order_embed(P.db.get(oid)).description  # у всех заказов одинаковый вид
+    assert P.card_content(P.db.get(oid)).startswith("📦 Заказчик <@") and "Срочный" not in P.card_content(P.db.get(oid))
     # закрыть: чужой — нельзя
     async def no_rights(inter_, text="x"):
         inter_.response.sent.append(("denied", text))

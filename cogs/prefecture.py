@@ -254,9 +254,8 @@ def order_embed(o: dict) -> discord.Embed:
     """Карточка заказа: приоритет, цель, что нужно, склад, статус, исполнители."""
     label, color = STATUSES.get(o["status"], (o["status"], discord.Color.dark_grey()))
     takers = db.takers(o["id"])
-    lines = [] if o["priority"] == "urgent" else [  # срочный и так подписан сверху «🔴 Срочный заказ»
-        f"⚡ **Приоритет:** {PRIORITIES.get(o['priority'], o['priority'])}"]
-    lines += [f"🎯 **Цель:** {order_goal(o)}",
+    lines = [f"⚡ **Приоритет:** {PRIORITIES.get(o['priority'], o['priority'])}",
+             f"🎯 **Цель:** {order_goal(o)}",
              f"📦 **Что нужно:** {o['items'][:1000]}"]
     if o["warehouse_id"]:
         lines.append(f"📍 **Доставить на склад:** {destination_text(o)}")
@@ -279,8 +278,8 @@ def order_thread_name(o: dict) -> str:
 
 
 def card_content(o: dict) -> str:
-    head = "🔴 Срочный заказ" if o["priority"] == "urgent" else "📦 Заказ"
-    return f"{head} · заказчик <@{o['author_id']}>"
+    """Одинаково для всех заказов; приоритет — в карточке ниже."""
+    return f"📦 Заказчик <@{o['author_id']}>"
 
 
 class OrderButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ord:(?P<oid>[0-9]+):(?P<act>[a-z]+)"):
@@ -1304,6 +1303,14 @@ class Prefecture(commands.Cog):
             return
         await ensure_panel_thread(self.bot, channel)
         await update_orders_list(self.bot)
+        if db.conn.execute("SELECT 1 FROM meta WHERE key = 'cards_v2'").fetchone() is None:
+            for o in db.open_orders():   # карточки открытых заказов — в единый вид
+                try:
+                    await refresh_order_card(self.bot, o)
+                except Exception as e:
+                    log.warning("Карточка заказа %s: %s", o["id"], e)
+            db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('cards_v2', '1')")
+            db.conn.commit()
 
     @commands.Cog.listener()
     async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
