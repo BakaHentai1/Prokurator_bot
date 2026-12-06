@@ -168,7 +168,7 @@ ARENA_NAME = "🏟️ Арена Колизея"
 
 async def arena_thread(client: discord.Client, repost: bool = False) -> Optional[discord.abc.Messageable]:
     """Ветка «🏟️ Арена Колизея»: сверху панель (дуэль и меню), под ней — топ-10 бойцов,
-    под ним — рейтинг знатоков, ниже всплывают итоги боёв и своих игр. Сам канал Колизея остаётся чатом для мемов и видео."""
+    под ним — рейтинг знатоков и таблица последних боёв. Сам канал Колизея остаётся чатом для мемов и видео."""
     from cogs.janitor import edit_cached
     channel = colosseum_channel(client)
     if channel is None:
@@ -208,6 +208,19 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
     except discord.HTTPException as e:
         log.warning("Ветка арены: %s", e)
         return thread or channel
+    if db.meta("fight_cards_cleaned") != "1" and thread is not None:  # старые карточки итогов боёв — убрать
+        try:
+            me = thread.guild.me.id
+            async for m in thread.history(limit=500):
+                t = m.embeds[0].title if m.author.id == me and m.embeds else ""
+                if t and " vs " in t and (t.startswith("⚔️") or t.startswith("🦁")):
+                    try:
+                        await m.delete()
+                    except discord.HTTPException:
+                        pass
+        except (discord.HTTPException, AttributeError):
+            pass
+        db.set_meta("fight_cards_cleaned", "1")
     if db.meta("arena_cleaned") != "1":  # старая панель прямо в канале больше не нужна
         try:
             for m in await channel.pins():
@@ -238,7 +251,7 @@ async def update_top(client: discord.Client) -> None:
 
 
 async def post_fame(client: discord.Client, embed: discord.Embed, view: Optional[discord.ui.View] = None) -> None:
-    """Итог боя — в ветку арены; рейтинг под панелью обновляется."""
+    """Карточка в ветку Арены (сейчас — только чемпион турнира); рейтинг под панелью обновляется."""
     where = await arena_out(client)
     if where is None:
         return
@@ -248,22 +261,6 @@ async def post_fame(client: discord.Client, embed: discord.Embed, view: Optional
     except discord.HTTPException as e:
         log.warning("Итог боя в арену: %s", e)
     await update_top(client)
-
-
-def fight_embed(a: discord.Member, b: Optional[discord.Member], winner: Optional[int], text: str,
-                tournament_id: Optional[int]) -> discord.Embed:
-    title = f"⚔️ {a.display_name} vs {b.display_name}" if b is not None else f"🦁 {a.display_name} vs Лев"
-    if tournament_id:
-        t = db.q("SELECT name, round FROM tournaments WHERE id = ?", (tournament_id,))
-        if t:
-            title += f" · 🦁 {t[0]['name']}, круг {roman(t[0]['round'] or 1)}"
-    e = discord.Embed(title=title[:256], description=text[:4000],
-                      color=discord.Color.gold() if winner else discord.Color.light_grey(),
-                      timestamp=datetime.now(timezone.utc))
-    w = a if winner == a.id else b if b is not None and winner == b.id else None
-    if w is not None:
-        e.set_thumbnail(url=w.display_avatar.url)
-    return e
 
 
 def is_legion(member: discord.abc.User) -> bool:
@@ -709,7 +706,7 @@ async def crowd_judgment(client: discord.Client, duel: Duel) -> tuple[Optional[i
     try:
         await msg.edit(embed=embed, view=None)
         from cogs.janitor import later
-        later(msg, 3600)
+        later(msg, 60)   # суд окончен — карточка уходит через минуту
     except discord.HTTPException:
         pass
     return winner, line
@@ -892,7 +889,10 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                  "rounds": duel.rounds, "score": f"{max(duel.fa.hp, 0)}:{max(duel.fb.hp, 0)} HP",
                  "note": ", ".join(note)})
         await make_gladiators(client, [a, b])
-        await thread.send(text + "\n\n*Ветка закроется через 20 секунд.*")
+        # итог — только в ветке боя (с кнопкой реванша) и строкой в таблице «Последние бои»; карточек в Арене нет
+        view = rematch_view(a.id, b.id if b is not None else LION_ID) if tournament_id is None else None
+        await thread.send(text + f"\n\n*Ветка закроется через {'минуту' if view else '20 секунд'}.*",
+                          **({"view": view} if view else {}))
         if tournament_id is not None:  # итог — в ветку турнира (уберётся после финала)
             t = db.q("SELECT channel_id FROM tournaments WHERE id = ?", (tournament_id,))
             tch = client.get_channel(t[0]["channel_id"]) if t else None
@@ -901,9 +901,8 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                     track(tournament_id, await tch.send(text, allowed_mentions=discord.AllowedMentions.none()))
                 except discord.HTTPException:
                     pass
-        view = rematch_view(a.id, b.id if b is not None else LION_ID) if tournament_id is None else None
-        await post_fame(client, fight_embed(a, b, winner, text, tournament_id), view=view)
-        asyncio.create_task(close_thread(thread))
+        await update_top(client)   # рейтинг и таблица боёв под панелью Арены
+        asyncio.create_task(close_thread(thread, 60 if view else 20))
         return winner
     finally:
         busy.difference_update(ids)
@@ -1511,7 +1510,7 @@ def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏟️ КОЛИЗЕЙ",
         description="⚔️ Дуэль — бой в закрытой ветке: класс гладиатора, ярость и 💥 добивание, "
-                    "итог — ниже, с кнопкой реванша.\n🦁 Лев — тренировка со зверем, на рейтинг не влияет.\n"
+                    "итог — в таблице «Последние бои» ниже, реванш — кнопкой в ветке боя.\n🦁 Лев — тренировка со зверем, на рейтинг не влияет.\n"
                     "🏛️ Своя игра — 10 вопросов о Риме в отдельной ветке. 🦁 Турниры — в меню.\n"
                     "Под панелью — рейтинги бойцов и знатоков.",
         color=discord.Color.dark_red(),

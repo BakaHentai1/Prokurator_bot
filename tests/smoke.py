@@ -542,15 +542,14 @@ async def t_forum():
     assert sum(1 for e in F.log if e[0] == "send") == 1
 
 
-@check("Колизей: ветка «Арена» — панель, топ-10, итоги боёв")
+@check("Колизей: ветка «Арена» — панель, топ-10, таблица боёв (без карточек итогов)")
 async def t_hall():
     col = Text("колизей")
     F.chans[col.id] = col
     C.db.set_meta("channel_id", str(col.id))
     cl = F.client()
-    a = types.SimpleNamespace(id=1, display_name="A", display_avatar=types.SimpleNamespace(url="u"))
-    b = types.SimpleNamespace(id=2, display_name="B", display_avatar=types.SimpleNamespace(url="u"))
-    await C.post_fame(cl, C.fight_embed(a, b, 1, "A победил", None))
+    await C.arena_out(cl)
+    await C.update_top(cl)
     assert any(e[0] == "create_thread" and "Арена Колизея" in e[2] for e in F.log), F.log
     thread = await C.arena_thread(cl)
     assert thread is not None and C.db.meta("arena_panel") and C.db.meta("arena_top")
@@ -1088,8 +1087,7 @@ async def t_duel_flow():
         th = F.Thread("🦁", col)
         w = await C.run_duel(cl, a, None, th)
         assert C.lion_record(11)[1] == 1 and (w == 11) == (C.lion_record(11)[0] == 1)
-        sent = [m for t in F.chans.values() for m in getattr(t, "msgs", []) if m.embed and "Лев" in (m.embed.title or "")]
-        assert sent, "итог боя со львом не в Арене"
+        assert not any(e[0] == "send" and " vs " in e[2] for e in F.log), "карточка итога в Арене не нужна"
         assert 11 not in C.busy
         th2 = F.Thread("⚔️", col)
         await C.run_duel(cl, a, b, th2)
