@@ -438,6 +438,34 @@ class FixView(_Guarded):
         await interaction.edit_original_response(content=text[:1900] or "Нечего исправлять.", embed=None)
 
 
+async def nick_rights(guild: discord.Guild) -> str:
+    """Менять себе ник могут все, у кого роль выше Плебея и Вардена. Плебеи, Вардены и роль @everyone — нет."""
+    pleb = guild.get_role(config.NEWCOMER_ROLE_ID or 0)
+    warden = guild.get_role(config.WARDEN_ROLE_ID or 0)
+    floor = max([r.position for r in (pleb, warden) if r is not None], default=0)
+    top = guild.me.top_role
+    on, off, fail = [], [], []
+    for role in guild.roles:
+        if role.managed or role >= top:
+            continue
+        want = role.position > floor and not role.is_default()
+        if role.is_default() or role in (pleb, warden):
+            want = False
+        if role.permissions.change_nickname == want:
+            continue
+        perms = discord.Permissions(role.permissions.value)
+        perms.change_nickname = want
+        try:
+            await role.edit(permissions=perms, reason="Ники: менять сами могут все выше Плебея и Вардена")
+            (on if want else off).append(role.name)
+        except discord.HTTPException:
+            fail.append(role.name)
+    text = f"✏️ Ники: разрешено {len(on)} ролям, запрещено {len(off)}"
+    if fail:
+        text += f"; не удалось ({', '.join(fail[:5])}) — роль бота должна быть выше"
+    return text
+
+
 class RolesSetup(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -454,6 +482,12 @@ class RolesSetup(commands.Cog):
             log.info(result)
             if result.startswith("📜"):
                 tflag.write_text("1")
+        nflag = config.DATA_DIR / "nick_rights.flag"
+        if not nflag.exists():
+            result = await nick_rights(guild)
+            log.info(result)
+            if "не удалось" not in result:
+                nflag.write_text("1")
         vflag = config.DATA_DIR / "plebs_voice.flag"
         if not vflag.exists():
             result = await plebs_voice(guild)

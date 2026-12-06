@@ -508,6 +508,14 @@ class ConsulatePanel(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
 
+    async def rebuild(self, interaction: discord.Interaction) -> None:
+        """Пункт меню «Пересоздать ветки» — только Принцепс и администраторы."""
+        from cogs.rebuild import RebuildModal, can_rebuild
+        if not can_rebuild(interaction.user):
+            await interaction.response.send_message("⛔ Только Принцепс и администраторы.", ephemeral=True)
+            return
+        await interaction.response.send_modal(RebuildModal())
+
     async def gathering(self, interaction: discord.Interaction) -> None:
         """Пункт меню «Сбор на добычу» (раньше был в Префектуре) — объявляют офицеры."""
         from cogs.industry import GatheringForm

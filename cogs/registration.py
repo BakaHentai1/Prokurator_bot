@@ -445,7 +445,8 @@ async def notify_with_view(user: discord.abc.User, text: str, view: discord.ui.V
 # ---------- отправка анкеты в канал анкет ----------
 
 async def submit_application(
-    interaction: discord.Interaction, kind: str, title: str, fields: list[tuple[str, str, bool]], nickname: str
+    interaction: discord.Interaction, kind: str, title: str, fields: list[tuple[str, str, bool]], nickname: str,
+    tag: str = "",
 ) -> None:
     """Публикует анкету в канале анкет с кнопками «Принять» / «Отклонить»."""
     await interaction.response.defer(ephemeral=True, thinking=True)
@@ -484,6 +485,7 @@ async def submit_application(
                 await user.remove_roles(*old, reason="Стал варденом")
             if warden is not None:
                 await user.add_roles(warden, reason="Стал варденом (без подтверждения)")
+            await apply_tag(user, nickname, tag)
             status = "🛡️ Роль варденов выдана автоматически" + (
                 f"\nСнято: {', '.join(r.mention for r in old)}" if old else "")
             embed.color = COLOR_APPROVED
@@ -512,6 +514,7 @@ async def submit_application(
         "message_id": message.id,
         "principia": channel.id,
         "nickname": nickname,
+        "tag": clean_tag(tag),
         "submitted_at": datetime.now(timezone.utc).isoformat(),
         "fields": {name: value for name, value, _ in fields if value},
     }
@@ -566,9 +569,11 @@ class AllyModal(discord.ui.Modal, title="Заявка союзника"):
     nickname = discord.ui.TextInput(label="Ник в Foxhole", max_length=64)
     unit = discord.ui.TextInput(
         label="Ваш полк / клан",
-        placeholder="Название и тег",
+        placeholder="Название",
         max_length=100,
     )
+    tag = discord.ui.TextInput(label="Тег клана (появится перед ником)", placeholder="Например: GA.RU",
+                               max_length=10, required=False)
     position = discord.ui.TextInput(
         label="Ваша должность в нём",
         placeholder="Например: офицер, логист, рядовой",
@@ -584,9 +589,11 @@ class AllyModal(discord.ui.Modal, title="Заявка союзника"):
             fields=[
                 ("Ник в Foxhole", self.nickname.value, True),
                 ("Полк / клан", self.unit.value, True),
+                ("Тег", self.tag.value or "—", True),
                 ("Должность", self.position.value, True),
             ],
             nickname=self.nickname.value,
+            tag=self.tag.value,
         )
 
 
@@ -594,10 +601,12 @@ class WardenModal(discord.ui.Modal, title="Заявка вардена"):
     nickname = discord.ui.TextInput(label="Ник в Foxhole", max_length=64)
     unit = discord.ui.TextInput(
         label="Ваш полк / клан",
-        placeholder="Название и тег",
+        placeholder="Название",
         max_length=100,
         required=False,
     )
+    tag = discord.ui.TextInput(label="Тег клана (появится перед ником)", placeholder="Например: GA.RU",
+                               max_length=10, required=False)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await submit_application(
@@ -607,9 +616,28 @@ class WardenModal(discord.ui.Modal, title="Заявка вардена"):
             fields=[
                 ("Ник в Foxhole", self.nickname.value, True),
                 ("Полк / клан", self.unit.value, True),
+                ("Тег", self.tag.value or "—", True),
             ],
             nickname=self.nickname.value,
+            tag=self.tag.value,
         )
+
+
+def clean_tag(tag: str) -> str:
+    return re.sub(r"[\[\]()<>{}|]", "", (tag or "")).strip()[:10]
+
+
+async def apply_tag(member: discord.Member, nickname: str, tag: str) -> None:
+    """Указал тег клана — ник на сервере «[ТЕГ] Ник» (до 32 символов)."""
+    tag = clean_tag(tag)
+    if not tag or not isinstance(member, discord.Member):
+        return
+    nick = f"[{tag}] {(nickname or member.display_name).strip()}"[:32]
+    try:
+        await member.edit(nick=nick, reason="Тег клана из анкеты")
+    except discord.HTTPException as e:
+        log.warning("Ник с тегом для %s не поставлен: %s (роль бота должна быть выше, право «Управлять никами»)",
+                    member, e)
 
 
 # Тип заявки → (ID роли, название ключа в .env, сообщение принятому)
@@ -808,6 +836,8 @@ class ReviewView(discord.ui.View):
             )
             return
 
+        if kind in ("ally", "warden"):   # указал тег клана — «[ТЕГ] Ник»
+            await apply_tag(member, app.get("nickname", ""), app.get("tag", ""))
         app["status"] = "approved"
         app["reviewed_by"] = interaction.user.id
         app["reviewed_at"] = datetime.now(timezone.utc).isoformat()

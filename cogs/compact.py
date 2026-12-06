@@ -65,6 +65,7 @@ def consulate_panel() -> type[MenuPanel]:
             ("Новое голосование", "🗳️", "new_poll"),
             ("Новый эдикт", "📜", "new_edict"),
             ("Выборы", "🏛️", "new_election"),
+            ("Пересоздать ветки (админ)", "🔄", "rebuild"),
         ]
     return ConsulateMenu
 

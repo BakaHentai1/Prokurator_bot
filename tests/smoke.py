@@ -1281,6 +1281,46 @@ async def t_clans_no_repost():
     assert not any(e[0] == "send" for e in F.log), [e for e in F.log if e[0] == "send"]
 
 
+@check("Тег клана в нике, ники — только выше Плебея/Вардена, кнопка пересоздания веток")
+async def t_tag_nick_rebuild():
+    assert RG.clean_tag(" [GA.RU] ") == "GA.RU" and RG.clean_tag("") == ""
+    edits = []
+
+    class Mem(discord.Member):
+        def __init__(self):
+            pass
+        display_name = "Ivan"
+
+        async def edit(self, **k):
+            edits.append(k)
+    await RG.apply_tag(Mem(), "Ivan", "[GA.RU]")
+    await RG.apply_tag(Mem(), "Ivan", "")
+    assert edits == [{"nick": "[GA.RU] Ivan", "reason": "Тег клана из анкеты"}], edits
+    # права на ники
+    import cogs.roles_setup as RS
+    config.NEWCOMER_ROLE_ID, config.WARDEN_ROLE_ID = 9, 3
+    changed = {}
+
+    class R:
+        def __init__(self, i, pos, nick, default=False):
+            self.id, self.position, self.name, self.managed, self._d = i, pos, f"r{i}", False, default
+            self.permissions = discord.Permissions(change_nickname=nick)
+        def is_default(self):
+            return self._d
+        def __ge__(self, o):
+            return self.position >= o.position
+        async def edit(self, permissions, reason=None):
+            changed[self.id] = permissions.change_nickname
+    roles = [R(0, 0, True, default=True), R(9, 1, True), R(3, 2, True), R(4, 5, False), R(30, 6, True), R(99, 50, True)]
+    guild = types.SimpleNamespace(get_role=lambda i: next((r for r in roles if r.id == i), None), roles=roles,
+                                  me=types.SimpleNamespace(top_role=roles[-1]))
+    await RS.nick_rights(guild)
+    assert changed == {0: False, 9: False, 3: False, 4: True}, changed
+    from cogs import compact, rebuild
+    assert ("Пересоздать ветки (админ)", "🔄", "rebuild") in compact.consulate_panel().options
+    assert rebuild.RebuildModal().to_dict()["title"].startswith("🔄")
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess
