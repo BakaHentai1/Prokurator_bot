@@ -621,6 +621,17 @@ def clean_tag(tag: str) -> str:
     return re.sub(r"[\[\]()<>{}|]", "", (tag or "")).strip()[:10]
 
 
+async def set_nick(member: discord.Member, nickname: str) -> None:
+    """Ник на сервере — как в заявке (до 32 символов)."""
+    nick = (nickname or "").strip()[:32]
+    if not nick or not isinstance(member, discord.Member) or member.display_name == nick:
+        return
+    try:
+        await member.edit(nick=nick, reason="Ник из заявки в Легион")
+    except discord.HTTPException as e:
+        log.warning("Ник для %s не поставлен: %s (роль бота должна быть выше, право «Управлять никами»)", member, e)
+
+
 async def apply_tag(member: discord.Member, nickname: str, tag: str) -> None:
     """Указал тег клана — ник на сервере «[ТЕГ] Ник» (до 32 символов)."""
     tag = clean_tag(tag)
@@ -832,6 +843,8 @@ class ReviewView(discord.ui.View):
 
         if kind in ("ally", "warden"):   # указал тег клана — «[ТЕГ] Ник»
             await apply_tag(member, app.get("nickname", ""), app.get("tag", ""))
+        elif kind == "member":           # легионер — ник на сервере как в заявке
+            await set_nick(member, app.get("nickname", ""))
         app["status"] = "approved"
         app["reviewed_by"] = interaction.user.id
         app["reviewed_at"] = datetime.now(timezone.utc).isoformat()
