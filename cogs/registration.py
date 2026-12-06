@@ -836,14 +836,14 @@ class Registration(commands.Cog):
             dm_view,
         ):
             log.info("Не удалось написать в личку %s: личка закрыта", member)
-        try:  # приветствие — только в Регистратуме (в Форум — никогда); уберётся после анкеты или через сутки
+        try:  # приветствие — только в Регистратуме (в Форум — никогда); уберётся через 5 минут (или после анкеты)
             greeting = await channel.send(
                 f"🏛️ Ave, {member.mention}! Приветствуем тебя, воин. Назови себя — "
                 "подай заявку в меню выше, чтобы получить роль на сервере.",
                 allowed_mentions=discord.AllowedMentions(users=True),
             )
             from cogs.janitor import later
-            later(greeting, 24 * 3600)
+            later(greeting, 5 * 60)
             remember_greeting(member.id, greeting)
             log.info("Поприветствовал новичка %s (%s)", member, member.id)
         except discord.HTTPException as e:
