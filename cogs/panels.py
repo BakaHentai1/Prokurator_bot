@@ -121,7 +121,6 @@ def allowed(key: str, member) -> bool:
 
 
 SEEN_FILE = config.DATA_DIR / "panel_members.json"   # кого бот уже добавлял в ветки панелей
-REMOVE_DELAY = 15 * 60                               # роль сняли — убираем из ветки через 15 минут
 
 
 def _seen() -> dict:
@@ -143,10 +142,10 @@ def _mark(key: str, uids, on: bool = True) -> None:
 
 
 async def sync_members(client: discord.Client, key: str) -> tuple[int, int]:
-    """Новых обладателей ролей — в ветку (по одному разу: кто сам вышел, того не возвращаем),
-    лишившихся роли — из ветки (администраторов не трогаем).
+    """Новых обладателей ролей — в ветку (по одному разу: кто сам вышел, того не возвращаем).
+    Из веток никого не удаляем никогда: без нужной роли доступа к панели и так нет.
     «Добавляет/удаляет … к ветке» Discord удалить не даёт, поэтому лишних движений не делаем."""
-    from cogs.util import get_thread, is_admin
+    from cogs.util import get_thread
     thread = await get_thread(client, _get(key).get("thread"))
     guild = getattr(thread, "guild", None)
     if thread is None or guild is None or getattr(thread, "type", None) != discord.ChannelType.private_thread:
@@ -160,34 +159,7 @@ async def sync_members(client: discord.Client, key: str) -> tuple[int, int]:
         _mark(key, new)
         await reping_panel(client, key, delay=0)
         added = len(new)
-    for uid in inside:
-        member = guild.get_member(uid)
-        if member is not None and not member.bot and not is_admin(member) and not allowed(key, member):
-            try:
-                await thread.remove_user(member)
-                _mark(key, [uid], on=False)
-                removed += 1
-            except discord.HTTPException:
-                pass
     return added, removed
-
-
-async def remove_later(client: discord.Client, key: str, member: discord.Member) -> None:
-    """Сняли роль — ждём 15 минут: если вернули (переназначение ролей), никого не трогаем."""
-    from cogs.util import get_thread, is_admin, in_thread
-    await asyncio.sleep(REMOVE_DELAY)
-    guild = getattr(member, "guild", None)
-    fresh = guild.get_member(member.id) if guild is not None else None
-    if fresh is None or allowed(key, fresh) or is_admin(fresh):
-        return
-    thread = await get_thread(client, _get(key).get("thread"))
-    if thread is None or not await in_thread(thread, member.id):
-        return
-    try:
-        await thread.remove_user(fresh)
-        _mark(key, [member.id], on=False)
-    except discord.HTTPException as e:
-        log.warning("Ветка панели %s, %s: %s", key, member, e)
 
 
 def mentions(key: str) -> str:
@@ -345,17 +317,15 @@ class Panels(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        """Выдали или сняли роль — сразу добавить в закрытые ветки панелей или убрать из них."""
+        """Выдали роль — перепинг ролей в ветке панели. Сняли — ничего (из веток не удаляем)."""
         if {r.id for r in before.roles} == {r.id for r in after.roles}:
             return
-        from cogs.util import get_thread, in_thread, is_admin
+        from cogs.util import get_thread, in_thread
         for key in KEYS:
             was, now = allowed(key, before), allowed(key, after)
             if was == now:
                 continue
-            if not now:
-                if not is_admin(after):
-                    asyncio.create_task(remove_later(self.bot, key, after))
+            if not now:   # роль сняли — из ветки не удаляем никогда (без роли доступа и так нет)
                 continue
             thread = await get_thread(self.bot, _get(key).get("thread"))
             if thread is not None and not await in_thread(thread, after.id):

@@ -707,7 +707,7 @@ async def t_consulate_thread():
     assert prio_text("normal") == "🟢 Приоритет обычный" and prio_text("urgent") == "🔴 Приоритет наивысший"
 
 
-@check("Консулат: Легат — только операция, сбор на добычу и голосование; новые Легаты попадают в ветку")
+@check("Консулат: Легат — только операция, сбор на добычу и голосование; новых — перепинг, из веток не удаляем")
 async def t_legate():
     import cogs.consulate as CO
     import cogs.panels as PN
@@ -753,8 +753,7 @@ async def t_legate():
         await cog.on_member_update(pleb, types.SimpleNamespace(id=8, bot=False, roles=[role(52, "Легат")]))
         await asyncio.sleep(0.05)
         assert PN._get("consulate")["ping"] and any(e[0] == "del" and e[1] == th.name for e in F.log)  # старый пинг убран
-        # сняли роль — убираем не сразу, а через 15 минут, если роль не вернули
-        PN.REMOVE_DELAY = 0
+        # сняли роль — из ветки не удаляем никогда
         stripped = types.SimpleNamespace(id=7, bot=False, roles=[])
         stripped.guild = types.SimpleNamespace(get_member=lambda uid: stripped)
 
@@ -762,13 +761,6 @@ async def t_legate():
             return uid
         th.fetch_member = fetch_member
         await cog.on_member_update(legate, stripped)
-        await asyncio.sleep(0.05)
-        assert removed == [7]
-        # роль вернули за эти 15 минут — никого не трогаем
-        removed.clear()
-        back = types.SimpleNamespace(id=7, bot=False, roles=[role(52, "Легат")])
-        back.guild = types.SimpleNamespace(get_member=lambda uid: back)
-        await cog.on_member_update(legate, types.SimpleNamespace(id=7, bot=False, roles=[], guild=back.guild))
         await asyncio.sleep(0.05)
         assert removed == []
         # уже в ветке — повторно не пингуем
