@@ -163,9 +163,14 @@ async def dedupe(client: discord.Client) -> int:
         if same is None:
             keep.append(c)
             continue
+        before = same.get("invite")
         for k in ("invite", "members", "icon", "banner", "guild_name"):
             if c.get(k):
                 same[k] = c[k]
+        if c.get("guild_id") and not same.get("guild_id"):   # иначе закреплённый сервер «пропадает»
+            same["guild_id"] = c["guild_id"]                 # и при каждом запуске добавляется заново
+        if same.get("invite") != before:
+            same["_changed"] = 1
         same["desc"] = same.get("desc") or c.get("desc", "")
         extra.append(c)
     if not extra:
@@ -181,12 +186,13 @@ async def dedupe(client: discord.Client) -> int:
                     await thread.get_partial_message(c["msg"]).delete()
                 except discord.HTTPException:
                     pass
-        for c in keep:
-            if c.get("msg"):
+        for c in keep:   # правим только карточки, у которых сменилась ссылка
+            if c.pop("_changed", None) and c.get("msg"):
                 try:
                     await thread.get_partial_message(c["msg"]).edit(content=c["invite"], embed=None)
                 except discord.HTTPException:
                     pass
+        save(keep)
     await refresh(client)
     return len(extra)
 
@@ -199,6 +205,11 @@ async def ensure_pinned(client: discord.Client) -> bool:
     added = False
     for gid, pin in PINNED.items():
         if gid in have or (pin["rank"] == 0 and any(c.get("main") for c in clans)):
+            continue
+        same = find_same(clans, {"guild_id": gid, "invite": pin["fallback"]}, pin["name"])
+        if same is not None:   # уже есть (добавлен вручную, без ID сервера) — просто запомнить ID
+            same["guild_id"] = gid
+            save(clans)
             continue
         info = None
         for code in pin["codes"]:

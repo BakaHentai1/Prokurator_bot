@@ -1256,6 +1256,31 @@ async def t_reg_top():
     assert any(e[0] == "del" and e[1] == th.name for e in F.log)
 
 
+@check("Кланы: при запуске карточки не пересылаются заново (закреплённые не «теряются»)")
+async def t_clans_no_repost():
+    import cogs.clans as CL
+    CL.save([{"id": 1, "name": "The Colonial Sigil", "main": True, "invite": "https://discord.gg/sigil", "msg": 11,
+              "added_at": 1},
+             {"id": 2, "name": "Foxhole Russian", "invite": "https://discord.gg/ru", "msg": 12, "added_at": 2},
+             {"id": 3, "name": "Foxhole Russian", "invite": "https://discord.gg/ru2", "msg": 13, "added_at": 3,
+              "guild_id": CL.RU_GUILD_ID}])
+    orig = CL.invite_info
+
+    async def no_info(client, link):
+        return None
+    CL.invite_info = no_info
+    try:
+        cl = F.client()
+        for _ in range(3):   # три «перезапуска»
+            await CL.dedupe(cl)
+            await CL.ensure_pinned(cl)
+    finally:
+        CL.invite_info = orig
+    clans = CL.load()
+    assert len(clans) == 2 and any(c.get("guild_id") == CL.RU_GUILD_ID for c in clans), clans
+    assert not any(e[0] == "send" for e in F.log), [e for e in F.log if e[0] == "send"]
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess
