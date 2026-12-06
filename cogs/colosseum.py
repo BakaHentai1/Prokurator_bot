@@ -171,7 +171,6 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
     """Ветка «🏟️ Арена Колизея»: сверху панель (дуэль и меню), под ней — топ-10 бойцов,
     под ним — рейтинг знатоков, ниже всплывают итоги боёв и своих игр. Сам канал Колизея остаётся чатом для мемов и видео."""
     from cogs.janitor import edit_cached
-    from cogs.util import ping_briefly
     channel = colosseum_channel(client)
     if channel is None:
         return None
@@ -205,9 +204,8 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
                     await msg.pin(reason="Панель Колизея")
                 except discord.HTTPException:
                     pass
-        if db.meta("arena_pinged") != "1" and config.MEMBER_ROLE_ID:  # пинг остаётся — ветка видна у всех
-            if await ping_briefly(thread, f"🏟️ <@&{config.MEMBER_ROLE_ID}> — арена здесь: дуэли, турниры, рейтинг."):
-                db.set_meta("arena_pinged", "1")
+        if db.meta("arena_ping_v2") is None:  # пинг остаётся — ветка видна у легионеров, союзников, гладиаторов
+            await ping_arena(client, thread)
     except discord.HTTPException as e:
         log.warning("Ветка арены: %s", e)
         return thread or channel
@@ -304,6 +302,37 @@ async def gladiator_role(client: discord.Client, guild) -> Optional[discord.Role
     except discord.HTTPException as e:
         log.warning("Роль «Гладиатор»: %s (нужны права «Управлять ролями» и «Управлять каналами»)", e)
     return role
+
+
+async def ping_arena(client: discord.Client, thread) -> None:
+    """Пинг ролей в ветке арены (легионеры, союзники, гладиаторы). Новый заменяет старый.
+    Союзникам заодно открывается Колизей — чтобы они видели арену и могли сражаться."""
+    guild = getattr(thread, "guild", None)
+    ids = [config.MEMBER_ROLE_ID, config.ALLY_ROLE_ID]
+    glad = discord.utils.get(getattr(guild, "roles", []), name=GLADIATOR_ROLE) if guild is not None else None
+    if glad is not None:
+        ids.append(glad.id)
+    ids = [i for i in dict.fromkeys(ids) if i]
+    if not ids:
+        return
+    if config.ALLY_ROLE_ID and guild is not None and db.meta("ally_overwrite") != str(config.ALLY_ROLE_ID):
+        ally = guild.get_role(config.ALLY_ROLE_ID) if hasattr(guild, "get_role") else None
+        channel = colosseum_channel(client)
+        if ally is not None and channel is not None:
+            try:
+                await channel.set_permissions(ally, view_channel=True, send_messages=True, read_message_history=True,
+                                              send_messages_in_threads=True, attach_files=True, embed_links=True,
+                                              add_reactions=True, reason="Союзники сражаются на арене")
+                db.set_meta("ally_overwrite", str(config.ALLY_ROLE_ID))
+            except discord.HTTPException as e:
+                log.warning("Колизей для союзников: %s (нужно право «Управлять каналами»)", e)
+    from cogs.util import reping
+    new = await reping(thread, "🏟️ " + " ".join(f"<@&{i}>" for i in ids) + " — арена здесь: дуэли, лев, турниры, рейтинг.",
+                       db.meta("arena_ping"))
+    if new:
+        db.set_meta("arena_ping", str(new))
+        db.set_meta("arena_ping_v2", "1")
+        db.set_meta("arena_pinged", "1")
 
 
 async def make_gladiators(client: discord.Client, members) -> None:
