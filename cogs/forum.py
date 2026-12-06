@@ -14,13 +14,16 @@ import config
 log = logging.getLogger(__name__)
 STATE = config.DATA_DIR / "forum.json"
 
-REMINDER = discord.Embed(
-    title="🏛️ Форум — открытый чат",
-    description="Здесь бывают чужие глаза.\n"
-                "🚫 Не кидайте интел, скрины карты, складов и техники.\n"
-                "🤐 Не распространяйте сведения Легиона — для этого есть закрытые каналы.",
-    color=discord.Color.dark_red(),
-)
+def reminder() -> discord.Embed:
+    reg = f"<#{config.REGISTRATUM_CHANNEL_ID}>" if config.REGISTRATUM_CHANNEL_ID else "Регистратум"
+    return discord.Embed(
+        title="🏛️ Форум — открытый чат",
+        description="Здесь бывают чужие глаза.\n"
+                    "🚫 Не кидайте интел, скрины карты, складов и техники.\n"
+                    "🤐 Не распространяйте сведения Легиона — для этого есть закрытые каналы.\n"
+                    f"📜 Хотите вступить в Легион или сменить роль — {reg}.",
+        color=discord.Color.dark_red(),
+    )
 
 
 def forum_channel(client: discord.Client) -> Optional[discord.TextChannel]:
@@ -55,6 +58,13 @@ async def post_reminder(client: discord.Client) -> None:
     if channel is None:
         return
     data = _load()
+    if data.get("reminder") and data.get("v") != 2:  # текст напоминания обновился — поправить висящее
+        try:
+            await channel.get_partial_message(data["reminder"]).edit(embed=reminder())
+        except discord.HTTPException:
+            pass
+        data["v"] = 2
+        _save(data)
     if time.time() - data.get("ts", 0) < 24 * 3600:
         return  # раз в сутки (перезапуск бота не сбивает)
     old = data.get("reminder")
@@ -66,12 +76,13 @@ async def post_reminder(client: discord.Client) -> None:
         except discord.HTTPException:
             pass
     try:
-        msg = await channel.send(embed=REMINDER)
+        msg = await channel.send(embed=reminder())
     except discord.HTTPException as e:
         log.warning("Напоминание в Форуме: %s", e)
         return
     data["reminder"] = msg.id
     data["ts"] = int(time.time())
+    data["v"] = 2
     _save(data)
 
 
