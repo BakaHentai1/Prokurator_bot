@@ -181,6 +181,7 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
             db.set_meta("arena_thread", str(thread.id))
             db.set_meta("arena_panel", "")
             db.set_meta("arena_top", "")
+            await ping_arena(client, thread)   # сначала пинг ролей, под ним панель и таблицы
         for key, make in (("arena_panel", lambda: {"embed": panel_embed(), "view": ColosseumPanel()}),
                           ("arena_top", lambda: {"embeds": top_embeds()})):
             mid = db.meta(key)

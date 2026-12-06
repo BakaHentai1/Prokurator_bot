@@ -638,12 +638,12 @@ class ElectionForm(discord.ui.Modal, title="Новые выборы"):
             "nominate_seconds": nominate,
             "vote_seconds": vote,
         }
-        view = ElectionSetupView(draft, custom=self.preset == "other")
+        view = ElectionSetupView(draft)
         await interaction.response.send_message(view.summary(), view=view, ephemeral=True)
 
 
 class ElectionSetupView(discord.ui.View):
-    def __init__(self, draft: dict, custom: bool = True) -> None:
+    def __init__(self, draft: dict) -> None:
         super().__init__(timeout=900)
         self.draft = draft
         self.done = False

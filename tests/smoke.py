@@ -1318,6 +1318,19 @@ async def t_tag_nick_rebuild():
     assert rebuild.RebuildModal().to_dict()["title"].startswith("🔄")
 
 
+@check("Новая ветка панели: сначала пинг ролей, под ним панель")
+async def t_ping_first():
+    import cogs.panels as PN
+    config.CONSULATE_CHANNEL_ID = Text("консулат").id
+    cons = Text("консулат")
+    F.chans[cons.id] = cons
+    config.CONSULATE_CHANNEL_ID = cons.id
+    config.PRINCEPS_ROLE_ID = 50
+    th = await PN.ensure(F.client(), "consulate")
+    sent = [e for e in F.log if e[0] == "send" and e[1] == th.name]
+    assert "<@&50>" in sent[0][2] and "<@&" not in sent[1][2], sent
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess

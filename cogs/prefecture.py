@@ -1269,6 +1269,7 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
     try:
         thread = await channel.create_thread(name=PANEL_THREAD_NAME, auto_archive_duration=10080,
                                              type=discord.ChannelType.public_thread, reason="Панель Префектуры")
+        await ping_panel_thread(client, thread)   # сначала пинг ролей, под ним панель
         panel = await thread.send(embed=panel_embed(), view=prefecture_panel()())
     except discord.HTTPException as e:
         log.warning("Ветка панели Префектуры не создана: %s", e)
@@ -1281,7 +1282,6 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
     db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_msg', ?)", (str(panel.id),))
     db.conn.commit()
     log.info("Префектура: ветка панели создана (%s)", thread.id)
-    await ping_panel_thread(client, thread)
     await move_lists_to_thread(client, channel)  # таблицы — в ветку, под панель
     return thread
 

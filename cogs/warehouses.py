@@ -1161,7 +1161,7 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
         else:
             error = await publish_card(interaction.client, wh["id"])
         if owner_changed:
-            await hand_over_thread(interaction.client, db.get(wh["id"]), wh["owner_id"], new_owner)
+            await hand_over_thread(interaction.client, db.get(wh["id"]), new_owner)
         await interaction.followup.send(error or f"✅ Изменено: {', '.join(notes)}.", ephemeral=True)
 
 
@@ -1213,10 +1213,10 @@ class OwnerView(discord.ui.View):
         error = await publish_card(interaction.client, wh["id"])
         if error:
             await interaction.followup.send(error, ephemeral=True)
-        await hand_over_thread(interaction.client, db.get(wh["id"]), wh["owner_id"], new_owner)
+        await hand_over_thread(interaction.client, db.get(wh["id"]), new_owner)
 
 
-async def hand_over_thread(client: discord.Client, wh: dict, old_owner_id: int, new_owner) -> None:
+async def hand_over_thread(client: discord.Client, wh: dict, new_owner) -> None:
     """Новый владелец приходит в ветку упоминанием. Никого из веток не удаляем (так решил Принцепс)."""
     thread = await _get_thread(client, thread_id(wh["id"]))
     if thread is None:

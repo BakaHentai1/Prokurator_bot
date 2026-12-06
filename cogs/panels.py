@@ -227,6 +227,10 @@ async def _ensure(client: discord.Client, key: str, repost: bool) -> Optional[di
                                                  type=discord.ChannelType.private_thread, invitable=False,
                                                  reason=f"Панель {spec['title']}")
             state = {"thread": thread.id}
+            if mentions(key):   # сначала пинг ролей, под ним панель
+                ping = await ping_briefly(thread, ping_text(key))
+                if ping:
+                    state.update({"pinged": 1, "ping": ping.id, "pings_clean": 1})
         if state.get("msg") and not repost:
             try:
                 await edit_cached(thread.get_partial_message(state["msg"]), embed=spec["embed"](), view=spec["view"]())
