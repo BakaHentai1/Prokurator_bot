@@ -527,6 +527,20 @@ async def t_rejoin():
                               add_roles=add_roles)
     await RG.make_pleb(m)
     assert removed == [legion] and added == [pleb]
+    # первые минуты после входа: роли, выданные не через Регистратум (другим ботом), снимаются снова
+    import time as _t
+    RG.PROTECT[5] = _t.time() + 60
+    removed.clear()
+    before = types.SimpleNamespace(id=5, roles=[everyone, pleb], guild=types.SimpleNamespace(id=config.GUILD_ID))
+    after = types.SimpleNamespace(id=5, roles=[everyone, pleb, legion], guild=guild, remove_roles=remove_roles,
+                                  add_roles=add_roles)
+    guild.id = config.GUILD_ID
+    cog = RG.Registration.__new__(RG.Registration)
+    cog.bot = F.client()
+    await cog.on_member_update(before, after)
+    assert removed == [legion]
+    RG.release(5)
+    assert 5 not in RG.PROTECT
 
 
 # ---------------- прочее ----------------

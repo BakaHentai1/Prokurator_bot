@@ -12,6 +12,7 @@
 """
 import asyncio
 import re
+import time
 import json
 import logging
 from datetime import datetime, timezone
@@ -340,10 +341,23 @@ async def drop_forum_link(client: discord.Client, thread=None) -> None:
     _save_threads(data)
 
 
+PROTECT: dict[int, float] = {}   # кто только что зашёл: 5 минут чужие роли снимаются (если не выдал Регистратум)
+PROTECT_TIME = 5 * 60
+
+
+def release(uid: int) -> None:
+    """Роль выдаёт Регистратум (заявка принята, варден) — защиту новичка снимаем."""
+    PROTECT.pop(uid, None)
+
+
 async def make_pleb(member: discord.Member, delay: float = 0) -> None:
-    """Вошёл (или вернулся) на сервер — снять абсолютно все роли, которые бот может снять, и дать «Плебея»."""
+    """Вошёл (или вернулся) на сервер — снять абсолютно все роли, которые бот может снять, и дать «Плебея».
+    Когда человек уходит с сервера, Discord сам забирает все его роли; если их возвращает другой бот —
+    снимаем снова (сразу, через 10 с, минуту и 4 минуты, и при любой выдаче в первые 5 минут)."""
     if delay:
         await asyncio.sleep(delay)
+        if member.id not in PROTECT:   # роль уже выдал Регистратум — не трогаем
+            return
         try:
             member = await member.guild.fetch_member(member.id)
         except discord.HTTPException:
@@ -354,6 +368,10 @@ async def make_pleb(member: discord.Member, delay: float = 0) -> None:
         log.error("Роль «Плебей» %s не найдена", config.NEWCOMER_ROLE_ID)
     top = guild.me.top_role
     old = [r for r in member.roles if not r.is_default() and not r.managed and r < top and r != pleb]
+    stuck = [r.name for r in member.roles if not r.is_default() and not r.managed and not r < top]
+    if stuck:
+        log.error("У %s не снять роли выше роли бота: %s — поднимите роль бота выше в настройках сервера",
+                  member, ", ".join(stuck))
     try:
         if old:
             await member.remove_roles(*old, reason="Вернулся на сервер — заново через Регистратум")
@@ -478,6 +496,7 @@ async def submit_application(
             if old:
                 await user.remove_roles(*old, reason="Стал варденом")
             if warden is not None:
+                release(user.id)
                 await user.add_roles(warden, reason="Стал варденом (без подтверждения)")
             await apply_tag(user, nickname, tag)
             status = "🛡️ Роль варденов выдана автоматически" + (
@@ -818,6 +837,7 @@ class ReviewView(discord.ui.View):
             return
 
         try:
+            release(member.id)
             await member.add_roles(member_role, reason=f"Заявка принята: {interaction.user}")
             if kind in ("warden", "ally"):  # союзник или варден — без других ролей (звания тоже снимаются)
                 top = guild.me.top_role
@@ -900,8 +920,10 @@ class Registration(commands.Cog):
         """Все роли снимаются, выдаётся Плебей + личка со ссылкой + личный пинг в Регистратуме (сразу удаляется)."""
         if member.bot or member.guild.id != config.GUILD_ID:
             return
+        PROTECT[member.id] = time.time() + PROTECT_TIME
         await make_pleb(member)
-        asyncio.create_task(make_pleb(member, delay=10))  # вдруг роли вернул другой бот — ещё раз через 10 с
+        for delay in (10, 60, 240):   # вдруг роли вернул другой бот — проверить ещё раз
+            asyncio.create_task(make_pleb(member, delay=delay))
 
         channel = await registratum(self.bot)
         if channel is None:
@@ -930,6 +952,14 @@ class Registration(commands.Cog):
         Пинг сразу удаляется: человек держится в ветке за счёт постоянного пинга своей роли."""
         if after.guild.id != config.GUILD_ID or {r.id for r in before.roles} == {r.id for r in after.roles}:
             return
+        until = PROTECT.get(after.id)
+        if until is not None:
+            if time.time() > until:
+                release(after.id)
+            elif {r.id for r in after.roles} - {r.id for r in before.roles} - {config.NEWCOMER_ROLE_ID}:
+                log.info("Новичку %s выдали роли не через Регистратум — снимаю", after)
+                await make_pleb(after)
+                return
         from datetime import datetime, timezone as tz
         joined = getattr(after, "joined_at", None)
         fresh = joined is not None and (datetime.now(tz.utc) - joined).total_seconds() < 60
@@ -946,8 +976,9 @@ class Registration(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
-        """Человек ушёл с сервера — убираем его приветствие."""
+        """Человек ушёл с сервера — его роли Discord забирает сам; убираем приветствие и защиту."""
         if member.guild.id == config.GUILD_ID:
+            release(member.id)
             await delete_greeting(self.bot, member.id)
 
     @app_commands.command(name="регистратум", description="Опубликовать панель подачи заявок в Регистратуме")
