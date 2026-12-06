@@ -1331,6 +1331,84 @@ async def t_ping_first():
     assert "<@&50>" in sent[0][2] and "<@&" not in sent[1][2], sent
 
 
+@check("Долгий турнир: ветка с таблицей, победы на арене считаются, итог в срок; объявляют Сенат и Принцепс")
+async def t_league():
+    import time as _t
+    from cogs import league as LG
+    LG.FILE.unlink(missing_ok=True)
+    config.SENATE_ROLE_ID, config.PRINCEPS_ROLE_ID, config.CONSUL_ROLE_ID = 54, 50, 53
+    orig = LG.has_any
+    LG.has_any = lambda m, roles: any(r.id in roles for r in getattr(m, "roles", []))
+    try:
+        role = lambda i: types.SimpleNamespace(id=i, name="")
+        assert LG.can_announce(types.SimpleNamespace(roles=[role(54)]))
+        assert not LG.can_announce(types.SimpleNamespace(roles=[role(53)]))   # Консулу — нет
+    finally:
+        LG.has_any = orig
+    col = Text("колизей")
+    F.chans[col.id] = col
+    C.db.set_meta("channel_id", str(col.id))
+    cl = F.client()
+    thread, err = await LG.create(cl, "Великие игры", 7, 1)
+    assert thread is not None and not err and "Великие игры" in thread.name
+    _, err2 = await LG.create(cl, "Ещё", 3, 1)
+    assert "Уже идёт" in err2
+    await LG.record(cl, 11, 12, 11)
+    await LG.record(cl, 11, 13, 11)
+    await LG.record(cl, 12, 13, 13)
+    await LG.record(cl, 12, 13, None)
+    lg = LG.active()
+    order = [(u, r["w"], r["l"]) for u, r in LG.standings(lg)]
+    assert order[0] == (11, 2, 0) and order[1][0] == 13, order
+    assert "<@11>" in LG.table_embed(lg).description
+    # срок вышел — турнир закрывается, победитель — в таблице «Последние бои и игры»
+    rows = LG._load()
+    rows[0]["ends"] = int(_t.time()) - 1
+    LG._save(rows)
+    crowned = []
+
+    async def fake_crown(guild, uid, reason):
+        crowned.append(uid)
+        return ""
+    orig_crown, C.crown = C.crown, fake_crown
+    try:
+        await LG.tick(cl)
+    finally:
+        C.crown = orig_crown
+    lg = LG._load()[0]
+    assert lg["status"] == "done" and lg["winner"] == 11 and crowned == [11]
+    assert C.load_log()[-1]["kind"] == "league" and "Турнир «Великие игры»" in C.matches_embed().description
+    await LG.record(cl, 11, 12, 11)   # после финала бои уже не считаются
+    assert LG._load()[0]["players"]["11"]["w"] == 2
+
+
+@check("Роль «Гладиатор» — только за победу над львом")
+async def t_gladiator_lion():
+    given = []
+    orig = C.make_gladiators
+
+    async def fake(client, members):
+        given.extend(m.id for m in members if m is not None)
+    C.make_gladiators = fake
+    old = (C.MOVE_TIMEOUT, C.CLASS_TIMEOUT, C.ROUND_PAUSE, C.CROWD_TIME)
+    C.MOVE_TIMEOUT, C.CLASS_TIMEOUT, C.ROUND_PAUSE, C.CROWD_TIME = 0.01, 0.01, 0, 0.01
+    try:
+        col = Text("колизей")
+        F.chans[col.id] = col
+        C.db.set_meta("channel_id", str(col.id))
+        mem = lambda i: types.SimpleNamespace(id=i, display_name=f"u{i}", mention=f"<@{i}>")
+        await C.run_duel(F.client(), mem(21), mem(22), F.Thread("⚔️", col))
+        assert given == []                       # обычная дуэль — роли нет
+        for _ in range(30):                      # со львом — только если победил
+            w = await C.run_duel(F.client(), mem(23), None, F.Thread("🦁", col))
+            if w == 23:
+                break
+        assert (23 in given) == (w == 23)
+    finally:
+        C.make_gladiators = orig
+        C.MOVE_TIMEOUT, C.CLASS_TIMEOUT, C.ROUND_PAUSE, C.CROWD_TIME = old
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess

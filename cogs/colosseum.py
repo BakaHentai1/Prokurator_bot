@@ -8,7 +8,8 @@
 минута на ход. Почти вровень — решает суд толпы в Арене. Под итогом — кнопка «🔁 Реванш».
 🦁 Лев — бой с ботом для тренировки, на рейтинг не влияет. Механика — cogs/gladiators.py.
 Ставки на бои и призы турниров в денариях — cogs/treasury.py (пока выключено: модуль не загружается).
-Союзников тоже можно вызывать. Все бойцы получают роль «Гладиатор» — она открывает только Колизей.
+Союзников тоже можно вызывать (Колизей им открыт). Роль «Гладиатор» — только за победу над львом.
+Турниры объявляют Сенаторы и Принцепс: быстрый (сетка) или долгий (cogs/league.py — по победам за несколько дней).
 Под рейтингами в Арене — таблица 10 последних боёв (data/arena_log.json).
 
 Титулы по победам: Тирон → Гладиатор → Ветеран арены → Примус палус → Легенда Колизея.
@@ -42,7 +43,7 @@ MAX_ROUNDS = 10
 MOVE_TIMEOUT = 60
 INVITE_TIMEOUT = 300
 CHAMPION_ROLE = "Чемпион Арены"
-GLADIATOR_ROLE = "Гладиатор"          # даёт доступ только в Колизей; выдаётся всем, кто бился на арене
+GLADIATOR_ROLE = "Гладиатор"          # даёт доступ только в Колизей; выдаётся за победу над львом
 LOG_FILE: Path = config.DATA_DIR / "arena_log.json"   # последние бои для таблицы матчей
 
 TITLES = [(50, "👑 Легенда Колизея"), (30, "🦁 Примус палус"), (15, "🗡️ Ветеран арены"),
@@ -334,7 +335,7 @@ async def ping_arena(client: discord.Client, thread) -> None:
 
 
 async def make_gladiators(client: discord.Client, members) -> None:
-    """Всем бойцам — роль «Гладиатор» (у кого её ещё нет)."""
+    """Роль «Гладиатор» (у кого её ещё нет) — за победу над львом."""
     members = [m for m in members if m is not None and isinstance(m, discord.Member) and not m.bot
                and not is_gladiator(m)]
     if not members:
@@ -373,6 +374,10 @@ def matches_embed() -> discord.Embed:
     lines = []
     for r in reversed(load_log()[-10:]):
         when = datetime.fromtimestamp(r["ts"], local_tz()).strftime("%d.%m %H:%M")
+        if r.get("kind") == "league":
+            res = f"👑 **{r['winner']}** — {r['wins']} поб." if r.get("winner") else "без победителя"
+            lines.append(f"`{when}` 🏆 Турнир «{r['name']}» · {res} · {r['players']} уч.")
+            continue
         if r.get("kind") == "certamen":
             res = f"👑 **{r['winner']}** — {r['points']} очк." if r.get("winner") else "без победителя"
             lines.append(f"`{when}` 🏛️ Своя игра №{r['sid']} · {res} · {r['players']} уч.")
@@ -894,7 +899,14 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                  "winner": "a" if winner == a.id else ("b" if winner is not None else None),
                  "rounds": duel.rounds, "score": f"{max(duel.fa.hp, 0)}:{max(duel.fb.hp, 0)} HP",
                  "note": ", ".join(note)})
-        await make_gladiators(client, [a, b])
+        if b is None and winner == a.id:   # роль «Гладиатор» — только за победу над львом
+            await make_gladiators(client, [a])
+        if b is not None:                  # победа идёт в таблицу долгого турнира, если он идёт
+            try:
+                from cogs import league
+                await league.record(client, a.id, b.id, winner)
+            except Exception as e:
+                log.warning("Долгий турнир: %s", e)
         # итог — только в ветке боя (с кнопкой реванша) и строкой в таблице «Последние бои и игры»; карточек в Арене нет
         view = rematch_view(a.id, b.id if b is not None else LION_ID) if tournament_id is None else None
         await thread.send(text + f"\n\n*Ветка закроется через {'минуту' if view else '20 секунд'}.*",
@@ -985,8 +997,6 @@ async def challenge(interaction: discord.Interaction, b: discord.abc.User, edit:
         await reply("Кто-то из вас уже на арене. Подожди конца боя.")
         return
     channel = colosseum_channel(interaction.client) or interaction.channel
-    if not is_legion(b):  # союзнику сразу — роль «Гладиатор», иначе он не увидит ветку боя
-        await make_gladiators(interaction.client, [b])
     try:
         thread = await make_thread(channel, a, b, f"⚔️ {a.display_name} vs {b.display_name}")
     except discord.HTTPException:
@@ -1266,8 +1276,9 @@ class TournamentSetupView(discord.ui.View):
     async def publish(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if self.done:
             return
-        if not can_create(interaction.user):
-            await say(interaction, "⛔ Турниры объявляют Принцепс, Консулы и Сенат.")
+        from cogs.league import can_announce
+        if not can_announce(interaction.user):
+            await say(interaction, "⛔ Турниры объявляют Сенаторы и Принцепс.")
             return
         starts = self.starts_at()
         if not starts or starts <= time.time():
@@ -1396,12 +1407,8 @@ def roman(n: int) -> str:
     return out
 
 
-async def finish_tournament(client: discord.Client, tid: int, winner_id: int) -> None:
-    db.x("UPDATE tournaments SET status = 'done', winner_id = ? WHERE id = ?", (winner_id, tid))
-    t = db.q("SELECT * FROM tournaments WHERE id = ?", (tid,))[0]
-    channel = client.get_channel(t["channel_id"])
-    guild = channel.guild
-    note = ""
+async def crown(guild, winner_id: int, reason: str) -> str:
+    """Роль «Чемпион Арены» — победителю (у прежнего снимается). Возвращает приписку об ошибке или ""."""
     try:
         role = discord.utils.get(guild.roles, name=CHAMPION_ROLE)
         if role is None:
@@ -1412,10 +1419,20 @@ async def finish_tournament(client: discord.Client, tid: int, winner_id: int) ->
                 await m.remove_roles(role, reason="Новый чемпион")
         member = guild.get_member(winner_id)
         if member:
-            await member.add_roles(role, reason=f"Победа в турнире №{tid}")
+            await member.add_roles(role, reason=reason)
     except discord.HTTPException:
-        note = "\n(роль выдать не удалось — проверьте права бота «Управлять ролями»)"
-    db.set_meta("champion", str(winner_id))
+        return "\n(роль выдать не удалось — проверьте права бота «Управлять ролями»)"
+    finally:
+        db.set_meta("champion", str(winner_id))
+    return ""
+
+
+async def finish_tournament(client: discord.Client, tid: int, winner_id: int) -> None:
+    db.x("UPDATE tournaments SET status = 'done', winner_id = ? WHERE id = ?", (winner_id, tid))
+    t = db.q("SELECT * FROM tournaments WHERE id = ?", (tid,))[0]
+    channel = client.get_channel(t["channel_id"])
+    guild = channel.guild
+    note = await crown(guild, winner_id, f"Победа в турнире №{tid}")
     prize = await T.pay_prize(tid, winner_id)
     if prize:
         note += f"\n💰 Призовой фонд **{T.money(prize)}** — победителю!"
@@ -1486,7 +1503,7 @@ class ColosseumPanel(discord.ui.View):
         discord.SelectOption(label="Последние бои и игры", value="matches", emoji="📜"),
         discord.SelectOption(label="Рейтинг знатоков", value="scholars", emoji="🧠"),
         discord.SelectOption(label="Богачи и мой кошелёк", value="rich", emoji="💰"),
-        discord.SelectOption(label="Объявить турнир (командование)", value="tournament", emoji="🦁"),
+        discord.SelectOption(label="Объявить турнир (Сенат, Принцепс)", value="tournament", emoji="🦁"),
         discord.SelectOption(label="Добавить вопрос (командование)", value="addq", emoji="➕"),
     ])
     async def menu(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
@@ -1500,16 +1517,20 @@ class ColosseumPanel(discord.ui.View):
         elif choice == "scholars":
             from cogs import certamen
             await say(interaction, embed=certamen.rating_embed(interaction.user))
-        elif choice in ("tournament", "addq"):
+        elif choice == "tournament":
+            from cogs.league import TournamentKindView, can_announce
+            if not can_announce(interaction.user):
+                await say(interaction, "⛔ Турниры объявляют Сенаторы и Принцепс.")
+                return
+            await say(interaction, "🦁 Какой турнир объявить?\n⚡ **Быстрый** — сетка на выбывание в назначенный час.\n"
+                                   "🏆 **Долгий** — несколько дней: каждая победа на арене — очко в таблице.",
+                      view=TournamentKindView())
+        elif choice == "addq":
             if not can_create(interaction.user):
                 await say(interaction, "⛔ Это для Принцепса, Консулов и Сената.")
                 return
-            if choice == "tournament":
-                view = TournamentSetupView()
-                await say(interaction, view.summary(), view=view)
-            else:
-                from cogs import certamen
-                await interaction.response.send_modal(certamen.QuestionModal())
+            from cogs import certamen
+            await interaction.response.send_modal(certamen.QuestionModal())
 
 
 def panel_embed() -> discord.Embed:
@@ -1548,6 +1569,11 @@ class Colosseum(commands.Cog):
     @tasks.loop(minutes=1)
     async def ticker(self) -> None:
         now = time.time()
+        try:  # долгие турниры: закрыть в срок, потом убрать ветку в архив
+            from cogs import league
+            await league.tick(self.bot)
+        except Exception:
+            log.exception("Долгий турнир")
         # турниры: старт
         for t in db.q("SELECT * FROM tournaments WHERE status = 'signup' AND starts_at <= ?", (int(now),)):
             players = [p["user_id"] for p in db.q("SELECT user_id FROM t_players WHERE tournament_id = ?", (t["id"],))]
