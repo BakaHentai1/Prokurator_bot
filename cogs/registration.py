@@ -21,7 +21,6 @@ from discord.ext import commands
 
 import config
 from cogs.util import get_thread, ping_briefly
-from cogs.janitor import edit_cached
 
 log = logging.getLogger("registration")
 
@@ -130,7 +129,7 @@ async def registratum(client: discord.Client, create: bool = True):
     data = _threads()
     data["registratum"] = thread.id
     _save_threads(data)
-    await ensure_forum_link(client, thread)
+    await drop_forum_link(client, thread)
     return thread
 
 
@@ -266,34 +265,32 @@ async def move_pending_to_principia(client: discord.Client, thread: discord.Thre
 
 
 
-async def ensure_forum_link(client: discord.Client, thread: discord.Thread) -> None:
-    """В Форуме — закреплённое сообщение со ссылкой на ветку Регистратума."""
+async def drop_forum_link(client: discord.Client, thread=None) -> None:
+    """Раньше в Форуме висело закреплённое «🏛️ Регистратум — пройди регистрацию». Больше не нужно: убрать."""
+    data = _threads()
+    mid = data.pop("link", None)
     from cogs.forum import forum_channel
     forum = forum_channel(client)
-    if forum is None:
-        return
-    view = discord.ui.View()
-    view.add_item(discord.ui.Button(label="Пройти регистрацию", emoji="🏛️", url=thread.jump_url))
-    embed = discord.Embed(title="🏛️ Регистратум", color=discord.Color.dark_red(),
-                          description="Только прибыл? Пройди регистрацию — вступи в Легион, "
-                                      "или назовись союзником либо варденом.")
-    data = _threads()
-    if data.get("link"):
-        try:
-            await edit_cached(forum.get_partial_message(data["link"]), embed=embed, view=view)
+    if not mid:
+        if forum is None or data.get("link_checked"):
             return
+        try:  # id потерян — ищем среди закреплённых
+            for m in await forum.pins():
+                if m.author.id == client.user.id and m.embeds and m.embeds[0].title == "🏛️ Регистратум":
+                    await m.delete()
+        except (discord.HTTPException, AttributeError):
+            pass
+        data["link_checked"] = 1
+        _save_threads(data)
+        return
+    if forum is not None:
+        try:
+            await forum.get_partial_message(int(mid)).delete()
         except discord.NotFound:
             pass
-        except discord.HTTPException:
+        except discord.HTTPException as e:
+            log.warning("Ссылка на Регистратум в Форуме не удалена: %s", e)
             return
-    try:
-        msg = await forum.send(embed=embed, view=view)
-        await msg.pin(reason="Ссылка на Регистратум")
-    except discord.HTTPException as e:
-        log.warning("Ссылка на Регистратум: %s", e)
-        return
-    data = _threads()
-    data["link"] = msg.id
     _save_threads(data)
 
 
@@ -867,7 +864,7 @@ class Registration(commands.Cog):
         try:
             thread = await registratum(self.bot)
             if isinstance(thread, discord.Thread):
-                await ensure_forum_link(self.bot, thread)
+                await drop_forum_link(self.bot, thread)
                 await setup_registratum_extras(self.bot, thread)
             pr = await principia(self.bot)
             if isinstance(pr, discord.Thread):
