@@ -1734,7 +1734,8 @@ async def join_threads(interaction: discord.Interaction, wids: list[int]) -> Non
         try:
             if thread.archived:
                 await thread.edit(archived=False)
-            await thread.add_user(interaction.user)
+            from cogs.util import add_once
+            await add_once(thread, interaction.user)
             done.append(f"<#{thread.id}>")
         except (discord.HTTPException, AttributeError):
             failed.append(f"№{wid}")

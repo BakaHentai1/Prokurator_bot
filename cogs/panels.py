@@ -118,19 +118,46 @@ def allowed(key: str, member) -> bool:
     return False
 
 
+SEEN_FILE = config.DATA_DIR / "panel_members.json"   # кого бот уже добавлял в ветки панелей
+REMOVE_DELAY = 15 * 60                               # роль сняли — убираем из ветки через 15 минут
+
+
+def _seen() -> dict:
+    try:
+        return json.loads(SEEN_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _mark(key: str, uids, on: bool = True) -> None:
+    data = _seen()
+    cur = set(data.get(key, []))
+    cur = cur | set(uids) if on else cur - set(uids)
+    data[key] = sorted(cur)
+    try:
+        SEEN_FILE.write_text(json.dumps(data), encoding="utf-8")
+    except OSError as e:
+        log.warning("Список участников панелей: %s", e)
+
+
 async def sync_members(client: discord.Client, key: str) -> tuple[int, int]:
-    """Новых обладателей ролей — в ветку, лишившихся роли — из ветки (администраторов не трогаем)."""
+    """Новых обладателей ролей — в ветку (по одному разу: кто сам вышел, того не возвращаем),
+    лишившихся роли — из ветки (администраторов не трогаем).
+    «Добавляет/удаляет … к ветке» Discord удалить не даёт, поэтому лишних движений не делаем."""
     from cogs.util import get_thread, is_admin
     thread = await get_thread(client, _get(key).get("thread"))
     guild = getattr(thread, "guild", None)
     if thread is None or guild is None or getattr(thread, "type", None) != discord.ChannelType.private_thread:
         return 0, 0
     inside = {m.id for m in await thread.fetch_members()}
+    seen = set(_seen().get(key, []))
+    _mark(key, inside)
     added = removed = 0
     for member in guild.members:
-        if member.id not in inside and allowed(key, member):
+        if member.id not in inside and member.id not in seen and allowed(key, member):
             try:
                 await thread.add_user(member)
+                _mark(key, [member.id])
                 added += 1
             except discord.HTTPException:
                 pass
@@ -139,10 +166,29 @@ async def sync_members(client: discord.Client, key: str) -> tuple[int, int]:
         if member is not None and not member.bot and not is_admin(member) and not allowed(key, member):
             try:
                 await thread.remove_user(member)
+                _mark(key, [uid], on=False)
                 removed += 1
             except discord.HTTPException:
                 pass
     return added, removed
+
+
+async def remove_later(client: discord.Client, key: str, member: discord.Member) -> None:
+    """Сняли роль — ждём 15 минут: если вернули (переназначение ролей), никого не трогаем."""
+    from cogs.util import get_thread, is_admin, in_thread
+    await asyncio.sleep(REMOVE_DELAY)
+    guild = getattr(member, "guild", None)
+    fresh = guild.get_member(member.id) if guild is not None else None
+    if fresh is None or allowed(key, fresh) or is_admin(fresh):
+        return
+    thread = await get_thread(client, _get(key).get("thread"))
+    if thread is None or not await in_thread(thread, member.id):
+        return
+    try:
+        await thread.remove_user(fresh)
+        _mark(key, [member.id], on=False)
+    except discord.HTTPException as e:
+        log.warning("Ветка панели %s, %s: %s", key, member, e)
 
 
 def mentions(key: str) -> str:
@@ -264,21 +310,18 @@ class Panels(commands.Cog):
         """Выдали или сняли роль — сразу добавить в закрытые ветки панелей или убрать из них."""
         if {r.id for r in before.roles} == {r.id for r in after.roles}:
             return
-        from cogs.util import get_thread, is_admin
+        from cogs.util import add_once, get_thread, is_admin
         for key in KEYS:
             was, now = allowed(key, before), allowed(key, after)
             if was == now:
                 continue
-            thread = await get_thread(self.bot, _get(key).get("thread"))
-            if thread is None:
+            if not now:
+                if not is_admin(after):
+                    asyncio.create_task(remove_later(self.bot, key, after))
                 continue
-            try:
-                if now:
-                    await thread.add_user(after)
-                elif not is_admin(after):
-                    await thread.remove_user(after)
-            except discord.HTTPException as e:
-                log.warning("Ветка панели %s, %s: %s", key, after, e)
+            thread = await get_thread(self.bot, _get(key).get("thread"))
+            if thread is not None and await add_once(thread, after):
+                _mark(key, [after.id])
 
     @keeper.before_loop
     async def before_keeper(self) -> None:

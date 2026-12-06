@@ -717,8 +717,28 @@ async def t_legate():
         cog = PN.Panels(F.client())
         await cog.on_member_update(pleb, types.SimpleNamespace(id=8, bot=False, roles=[role(52, "Легат")]))
         assert ("add_user", th.name, 8) in F.log
-        await cog.on_member_update(legate, types.SimpleNamespace(id=7, bot=False, roles=[]))
+        # сняли роль — убираем не сразу, а через 15 минут, если роль не вернули
+        PN.REMOVE_DELAY = 0
+        stripped = types.SimpleNamespace(id=7, bot=False, roles=[])
+        stripped.guild = types.SimpleNamespace(get_member=lambda uid: stripped)
+
+        async def fetch_member(uid):
+            return uid
+        th.fetch_member = fetch_member
+        await cog.on_member_update(legate, stripped)
+        await asyncio.sleep(0.05)
         assert removed == [7]
+        # роль вернули за эти 15 минут — никого не трогаем
+        removed.clear()
+        back = types.SimpleNamespace(id=7, bot=False, roles=[role(52, "Легат")])
+        back.guild = types.SimpleNamespace(get_member=lambda uid: back)
+        await cog.on_member_update(legate, types.SimpleNamespace(id=7, bot=False, roles=[], guild=back.guild))
+        await asyncio.sleep(0.05)
+        assert removed == []
+        # уже в ветке — повторно не добавляем (иначе лишнее «добавляет … к ветке»)
+        n = sum(1 for e in F.log if e[0] == "add_user")
+        await cog.on_member_update(pleb, types.SimpleNamespace(id=8, bot=False, roles=[role(52, "Легат")]))
+        assert sum(1 for e in F.log if e[0] == "add_user") == n
     finally:
         CO.has_any, PR.has_any, CO.is_admin, PR.is_admin = orig
 

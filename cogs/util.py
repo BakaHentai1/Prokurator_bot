@@ -41,6 +41,29 @@ async def ping_briefly(where, text: str, seconds: int = 60, roles: bool = True, 
     return msg
 
 
+async def in_thread(thread, uid: int) -> bool:
+    try:
+        await thread.fetch_member(uid)
+        return True
+    except discord.NotFound:
+        return False
+    except (discord.HTTPException, AttributeError):
+        return False
+
+
+async def add_once(thread, member) -> bool:
+    """Добавить в ветку, только если человека там ещё нет. Discord пишет «добавляет … к ветке»,
+    и это сообщение нельзя удалить даже боту — поэтому лишних добавлений не делаем."""
+    if await in_thread(thread, member.id):
+        return False
+    try:
+        await thread.add_user(member)
+        return True
+    except discord.HTTPException as e:
+        log.warning("Не добавил %s в ветку %s: %s", member, getattr(thread, "name", thread), e)
+        return False
+
+
 def connect_db(path):
     """SQLite с журналом WAL: быстрее пишет на телефоне и не блокирует чтение во время записи."""
     import sqlite3

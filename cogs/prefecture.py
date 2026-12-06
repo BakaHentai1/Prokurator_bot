@@ -630,7 +630,8 @@ async def order_thread(client: discord.Client, o: dict, taker: discord.abc.User)
     try:
         if thread.archived:
             await thread.edit(archived=False)
-        await thread.add_user(taker)
+        from cogs.util import add_once
+        await add_once(thread, taker)
         await thread.send(f"🛠️ {taker.mention} приступил к заказу.", allowed_mentions=discord.AllowedMentions.none())
     except discord.HTTPException:
         pass
@@ -1319,10 +1320,8 @@ class Prefecture(commands.Cog):
         if has_fabrum_plus(after) and not has_fabrum_plus(before):
             thread = await panel_thread(self.bot)
             if thread is not None:
-                try:
-                    await thread.add_user(after)
-                except discord.HTTPException as e:
-                    log.warning("Не добавил %s в ветку панели: %s", after, e)
+                from cogs.util import add_once
+                await add_once(thread, after)   # уже в ветке — не трогаем (лишнее «добавляет…» не удалить)
         if not config.FABRUM_ROLE_ID:
             return
         had = any(r.id == config.FABRUM_ROLE_ID for r in before.roles)
