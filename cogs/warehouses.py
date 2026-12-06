@@ -922,13 +922,14 @@ class WarehouseForm(discord.ui.Modal):
             self.name = discord.ui.TextInput(label="Что за техника", max_length=80,
                                              placeholder="Например: Суперфтанк, эсминец, линкор")
         else:
-            self.name = discord.ui.TextInput(label="Название или номер склада", max_length=80)
+            self.name = discord.ui.TextInput(label="Название или номер склада", max_length=80,
+                                             placeholder="Название склада как в игре")
         self.place = discord.ui.TextInput(label="Гекс / регион", max_length=120,
-                                          placeholder="Например: Deadlands / Abandoned Ward (регион можно не писать)")
-        self.password = None if vehicle else discord.ui.TextInput(label="Пароль склада (до 6 символов)", max_length=6)
+                                          placeholder="Например: Deadlands / Abandoned Ward")
+        self.password = None if vehicle else password_input()
         self.created_ago = discord.ui.TextInput(
             label="Доступ обновлён … часов назад" if vehicle else "Создан в игре примерно … часов назад",
-            placeholder="Пусто или 0 — только что. Например: 5 или 1,5", max_length=10, required=False)
+            placeholder="Пусто или 0 — только что, 5 или 1,5", max_length=10, required=False)
         for item in (self.name, self.place, self.password, self.created_ago):
             if item is not None:
                 self.add_item(item)
@@ -940,6 +941,10 @@ class WarehouseForm(discord.ui.Modal):
             self.add_item(discord.ui.Label(text="Категория", component=self.category))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        if self.password is not None and len(self.password.value.strip()) != 6:
+            await interaction.response.send_message("🔑 Пароль склада — ровно 6 символов. Попробуйте ещё раз.",
+                                                    ephemeral=True)
+            return
         hours = parse_hours_ago(self.created_ago.value)
         if hours is None:
             await interaction.response.send_message(
@@ -1012,11 +1017,17 @@ def parse_hours_ago(text: str) -> Optional[float]:
     return hours if 0 <= hours <= 24 * 30 else None
 
 
+def password_input(default: Optional[str] = None) -> discord.ui.TextInput:
+    """Пароль — ровно 6 символов: пока их не 6, Discord не даёт нажать «Отправить»."""
+    return discord.ui.TextInput(label="Пароль склада (ровно 6 символов)", min_length=6, max_length=6,
+                                placeholder="Убедитесь, что ввели верный пароль", default=default)
+
+
 class PasswordModal(discord.ui.Modal):
-    password = discord.ui.TextInput(label="Пароль склада (до 6 символов)", max_length=6)
+    password = password_input()
     created_ago = discord.ui.TextInput(
         label="Создан в игре примерно … часов назад",
-        placeholder="Пусто или 0 — только что. Например: 5 или 1,5",
+        placeholder="Пусто или 0 — только что, 5 или 1,5",
         max_length=10,
         required=False,
     )
@@ -1029,6 +1040,10 @@ class PasswordModal(discord.ui.Modal):
             self.remove_item(self.created_ago)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        if self.password is not None and len(self.password.value.strip()) != 6:
+            await interaction.response.send_message("🔑 Пароль склада — ровно 6 символов. Попробуйте ещё раз.",
+                                                    ephemeral=True)
+            return
         if self.create_view is not None:
             await self._create(interaction)
         else:
@@ -1115,8 +1130,7 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
         self.add_item(self.place)
         self.password = None
         if wh["category"] != "vehicle" and (member is None or can(member, wh, "set_password")):
-            self.password = discord.ui.TextInput(label="Пароль склада (до 6 символов)", max_length=6,
-                                                 default=(wh["password"] or "")[:6])
+            self.password = password_input((wh["password"] or "")[:6] or None)
             self.add_item(self.password)
         self.owner = discord.ui.UserSelect(default_values=[discord.Object(id=wh["owner_id"])], required=True)
         self.add_item(discord.ui.Label(text="Владелец", component=self.owner))
@@ -1146,7 +1160,8 @@ class EditModal(discord.ui.Modal, title="Изменить склад"):
             db.update(wh["id"], **new)
             await audit(interaction.client, user, wh, "edit", diff)
             notes.append("данные")
-        if self.password is not None and self.password.value.strip() and self.password.value.strip() != wh["password"]:
+        if self.password is not None and len(self.password.value.strip()) == 6 \
+                and self.password.value.strip() != wh["password"]:
             if can(user, wh, "set_password"):
                 db.update(wh["id"], password=self.password.value.strip())
                 await audit(interaction.client, user, wh, "password_change")

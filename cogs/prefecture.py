@@ -1351,7 +1351,7 @@ class Prefecture(commands.Cog):
         view = None
         if thread is not None:
             view = discord.ui.View()
-            view.add_item(discord.ui.Button(label="Перейти в Префектуру", emoji="🏛️", url=thread.jump_url))
+            view.add_item(discord.ui.Button(label="Перейти в панель Префектуры", emoji="🏛️", url=thread.jump_url))
         try:
             await channel.send(f"🔧 {after.mention} повышен до <@&{config.FABRUM_ROLE_ID}>! "
                                "Добро пожаловать в Префектуру — заказы ждут.",
