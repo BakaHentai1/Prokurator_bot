@@ -316,7 +316,7 @@ async def t_order_list():
     assert "№1" in text and "нет исполнителей" in text and "Деды" not in text, text
 
 
-@check("Префектура: сброс удаляет заказы и технику")
+@check("Префектура: сброс закрывает заказы (и убирает старую технику)")
 async def t_reset():
     new_order("production")
     new_wh("vehicle", "Звезда")
@@ -332,8 +332,8 @@ async def t_reset():
         text = await P.reset_orders(F.client(), types.SimpleNamespace(id=1, mention="@p"))
     finally:
         W.delete_warehouse = orig
-    assert "техники удалено — **1**" in text, text
-    assert [w["name"] for w in W.db.all()] == ["Склад"]
+    assert "заказов закрыто — **1**" in text and "техник" not in text, text
+    assert [w["name"] for w in W.db.all()] == ["Склад"]  # старая техника тоже убрана
     assert not P.db.open_orders()
 
 
