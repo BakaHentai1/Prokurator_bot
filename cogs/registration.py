@@ -322,6 +322,14 @@ async def delete_greeting(client: discord.Client, user_id: int) -> None:
         log.error("Не удалось удалить приветствие %s: %s", user_id, e)
 
 
+async def drop_forum_greetings(client: discord.Client, registratum_channel) -> None:
+    """Старые приветствия, висящие не в Регистратуме (раньше шли в Форум), — убрать."""
+    keep = getattr(registratum_channel, "id", None)
+    for uid, (cid, _mid) in list(load_greetings().items()):
+        if cid != keep:
+            await delete_greeting(client, int(uid))
+
+
 def find_by_message(data: dict, message_id: int) -> tuple[str, dict] | tuple[None, None]:
     for user_id, app in data.items():
         if app.get("message_id") == message_id:
@@ -816,15 +824,11 @@ class Registration(commands.Cog):
             dm_view,
         ):
             log.info("Не удалось написать в личку %s: личка закрыта", member)
-        from cogs.forum import forum_channel
-        where = forum_channel(self.bot) or channel
-        go = discord.ui.View()
-        go.add_item(discord.ui.Button(label="Пройти регистрацию", emoji="🏛️", url=channel.jump_url))
-        try:  # коротко — в Форуме, с кнопкой в Регистратум; уберётся после анкеты (или через сутки)
-            greeting = await where.send(
+        try:  # приветствие — только в Регистратуме (в Форум — никогда); уберётся после анкеты или через сутки
+            greeting = await channel.send(
                 f"🏛️ Ave, {member.mention}! Приветствуем тебя, воин. Назови себя — "
-                "пройди Регистратум, чтобы получить роль на сервере.",
-                view=go, allowed_mentions=discord.AllowedMentions(users=True),
+                "подай заявку в меню выше, чтобы получить роль на сервере.",
+                allowed_mentions=discord.AllowedMentions(users=True),
             )
             from cogs.janitor import later
             later(greeting, 24 * 3600)
@@ -868,6 +872,7 @@ class Registration(commands.Cog):
             pr = await principia(self.bot)
             if isinstance(pr, discord.Thread):
                 await move_pending_to_principia(self.bot, pr)
+            await drop_forum_greetings(self.bot, thread)
         except Exception:
             log.exception("Ветки Регистратума / Принципии")
 
