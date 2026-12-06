@@ -369,7 +369,7 @@ class Clans(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        """Карточки кланов: только приглашение (карточка Discord с кнопкой), без нашей вставки — один раз."""
+        """Повторы серверов и закреплённые (Sigil, Foxhole Russian) — при запуске."""
         if self.done:
             return
         self.done = True
@@ -378,21 +378,8 @@ class Clans(commands.Cog):
             await ensure_pinned(self.bot)
         except Exception:
             log.exception("Кланы: повторы / закреплённые")
-        flag = config.DATA_DIR / "clans_cards_v2"
-        if flag.exists() or not load():
-            return
-        from cogs.panels import _get
-        from cogs.util import get_thread
-        thread = await get_thread(self.bot, _get("clans").get("thread"))
-        if thread is None:
-            return
-        for c in load():
-            if c.get("msg"):
-                try:
-                    await thread.get_partial_message(c["msg"]).edit(content=c["invite"], embed=None)
-                except discord.HTTPException:
-                    pass
-        flag.write_text("1", encoding="utf-8")
+        # Старая разовая переделка карточек (правка каждой при запуске) убрана: карточки и так
+        # отправляются в нужном виде, а правка десятков сообщений подряд упиралась в лимиты Discord.
 
 
 async def setup(bot: commands.Bot) -> None:
