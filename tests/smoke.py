@@ -1240,6 +1240,22 @@ async def t_invite_all():
     assert n == 1 and "<@8>" in sent[-1][2] and "<@&" not in sent[-1][2], sent
 
 
+@check("Регистратум: наверху — пинг всех ролей, под ним меню; новичок — личный пинг, сразу удаляется")
+async def t_reg_top():
+    config.NEWCOMER_ROLE_ID, config.MEMBER_ROLE_ID, config.ALLY_ROLE_ID, config.WARDEN_ROLE_ID = 9, 4, 2, 3
+    th = F.Thread("🏛️ Регистратум", Text("форум"))
+    F.chans[th.id] = th
+    await RG.build_registratum_top(th)
+    sent = [e for e in F.log if e[0] == "send" and e[1] == th.name]
+    assert all(f"<@&{i}>" in sent[0][2] for i in (9, 4, 2, 3)), sent   # первым — пинг всех ролей
+    assert "РЕГИСТРАТУМ" in sent[1][2] and "старших офицеров" in sent[2][2], sent
+    assert RG._threads()["top_v1"] == 1
+    from cogs.util import ping_users
+    await ping_users(th, [77], "Ave")
+    await asyncio.sleep(2.2)
+    assert any(e[0] == "del" and e[1] == th.name for e in F.log)
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess

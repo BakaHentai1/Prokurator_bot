@@ -104,6 +104,51 @@ def registratum_embed() -> discord.Embed:
     )
 
 
+REG_PING_TAIL = "— Регистратум: вступить в Легион, стать союзником или варденом."
+
+
+def reg_ping_ids() -> list[int]:
+    """Все роли Регистратума: Плебеи, Легионеры, Союзники, Вардены и старшие офицеры."""
+    ids = [config.NEWCOMER_ROLE_ID, config.MEMBER_ROLE_ID, config.ALLY_ROLE_ID, config.WARDEN_ROLE_ID]
+    ids += [int(x) for x in re.findall(r"<@&(\d+)>", reviewer_mentions())]
+    return [i for i in dict.fromkeys(ids) if i]
+
+
+def reg_ping_text() -> str:
+    return "🏛️ " + " ".join(f"<@&{i}>" for i in reg_ping_ids()) + " " + REG_PING_TAIL
+
+
+async def build_registratum_top(thread) -> None:
+    """Пинг всех ролей Регистратума — первым сообщением, под ним меню и кнопка для офицеров.
+    Пинг висит всегда: люди держатся в ветке за счёт своей роли."""
+    data = _threads()
+    me = getattr(getattr(thread, "guild", None), "me", None)
+    if me is not None and hasattr(thread, "history"):
+        try:  # старые сообщения бота (меню, пинги, приветствия) — убрать, чтобы пинг встал наверх
+            async for m in thread.history(limit=200):
+                if m.author.id == me.id:
+                    try:
+                        await m.delete()
+                    except discord.HTTPException:
+                        pass
+        except discord.HTTPException as e:
+            log.warning("Регистратум: старые сообщения: %s", e)
+    try:
+        ping = await thread.send(reg_ping_text(), allowed_mentions=discord.AllowedMentions(roles=True))
+        panel = await thread.send(embed=registratum_embed(), view=RegistrationView())
+        arrivals = await thread.send("🎖️ Для старших офицеров:", view=ArrivalsView())
+    except discord.HTTPException as e:
+        log.error("Регистратум: верх ветки не собран: %s", e)
+        return
+    try:
+        await panel.pin(reason="Меню Регистратума")
+    except discord.HTTPException:
+        pass
+    data.update({"reg_ping": ping.id, "arrivals": arrivals.id, "reg_pinged": 1, "top_v1": 1})
+    _save_threads(data)
+    save_greetings({})
+
+
 async def registratum(client: discord.Client, create: bool = True):
     """Постоянная ветка «Регистратум» в Форуме с закреплённым меню. Нет Форума — старый канал."""
     thread = await _get_thread(client, "registratum")
@@ -120,17 +165,13 @@ async def registratum(client: discord.Client, create: bool = True):
     try:
         thread = await forum.create_thread(name=REGISTRATUM_NAME, auto_archive_duration=10080,
                                            type=discord.ChannelType.public_thread, reason="Регистратум")
-        panel = await thread.send(embed=registratum_embed(), view=RegistrationView())
     except discord.HTTPException as e:
         log.error("Ветка Регистратума не создана: %s", e)
         return client.get_channel(config.REGISTRATUM_CHANNEL_ID)
-    try:
-        await panel.pin(reason="Меню Регистратума")
-    except discord.HTTPException:
-        pass
     data = _threads()
     data["registratum"] = thread.id
     _save_threads(data)
+    await build_registratum_top(thread)
     await drop_forum_link(client, thread)
     return thread
 
@@ -206,8 +247,11 @@ class ArrivalsView(discord.ui.View):
 
 
 async def setup_registratum_extras(client: discord.Client, thread: discord.Thread) -> None:
-    """Один раз: кнопка «Новоприбывшие» под меню и пинг старших (чтобы ветка была у них в списке)."""
+    """Один раз: наверху — пинг всех ролей, под ним меню и кнопка «Новоприбывшие»."""
     data = _threads()
+    if not data.get("top_v1"):
+        await build_registratum_top(thread)
+        return
     if not data.get("arrivals"):
         try:
             msg = await thread.send("🎖️ Для старших офицеров:", view=ArrivalsView())
@@ -816,7 +860,7 @@ class Registration(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
-        """Плебей + личка со ссылкой + короткое приветствие в Форуме с кнопкой в Регистратум."""
+        """Все роли снимаются, выдаётся Плебей + личка со ссылкой + личный пинг в Регистратуме (сразу удаляется)."""
         if member.bot or member.guild.id != config.GUILD_ID:
             return
         await make_pleb(member)
@@ -837,34 +881,31 @@ class Registration(commands.Cog):
             dm_view,
         ):
             log.info("Не удалось написать в личку %s: личка закрыта", member)
-        try:  # приветствие — только в Регистратуме (в Форум — никогда); уберётся через 5 минут (или после анкеты)
-            greeting = await channel.send(
-                f"🏛️ Ave, {member.mention}! Приветствуем тебя, воин. Назови себя — "
-                "подай заявку в меню выше, чтобы получить роль на сервере.",
-                allowed_mentions=discord.AllowedMentions(users=True),
-            )
-            from cogs.janitor import later
-            later(greeting, 5 * 60)
-            remember_greeting(member.id, greeting)
-            log.info("Поприветствовал новичка %s (%s)", member, member.id)
-        except discord.HTTPException as e:
-            log.error("Не удалось поприветствовать %s: %s", member, e)
+        # в Регистратуме — личный пинг (сразу удаляется): человек держится в ветке за счёт пинга роли «Плебей»
+        from cogs.util import ping_users
+        if isinstance(channel, discord.Thread):
+            await ping_users(channel, [member.id], "Ave, воин! Подай заявку в меню выше, чтобы получить роль")
+            log.info("Позвал новичка %s (%s) в Регистратум", member, member.id)
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        """Стал старшим офицером (выдаёт роли) — лично позвать в Регистратум и Принципию (пинг сразу удаляется)."""
+        """Получил роль Регистратума — лично позвать туда; стал старшим офицером — и в Принципию.
+        Пинг сразу удаляется: человек держится в ветке за счёт постоянного пинга своей роли."""
         if after.guild.id != config.GUILD_ID or {r.id for r in before.roles} == {r.id for r in after.roles}:
             return
+        from datetime import datetime, timezone as tz
+        joined = getattr(after, "joined_at", None)
+        fresh = joined is not None and (datetime.now(tz.utc) - joined).total_seconds() < 60
         from cogs.util import gained, invite
+        if not fresh and gained(before, after, reg_ping_ids()):   # только что зашёл — уже позван при входе
+            reg = await _get_thread(self.bot, "registratum")
+            if isinstance(reg, discord.Thread):
+                await invite(reg, after, "здесь Регистратум")
         ids = [int(x) for x in re.findall(r"<@&(\d+)>", reviewer_mentions())]
-        if not gained(before, after, ids):
-            return
-        reg = await _get_thread(self.bot, "registratum")
-        if isinstance(reg, discord.Thread):
-            await invite(reg, after, "здесь Регистратум: встречаем новичков")
-        pr = await _get_thread(self.bot, "principia")
-        if isinstance(pr, discord.Thread):
-            await invite(pr, after, "здесь Принципия: анкеты новичков")
+        if gained(before, after, ids):
+            pr = await _get_thread(self.bot, "principia")
+            if isinstance(pr, discord.Thread):
+                await invite(pr, after, "здесь Принципия: анкеты новичков")
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
