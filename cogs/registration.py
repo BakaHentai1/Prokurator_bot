@@ -116,7 +116,7 @@ def reg_ping_ids() -> list[int]:
 
 
 def reg_ping_text() -> str:
-    return "🏛️ " + " ".join(f"<@&{i}>" for i in reg_ping_ids()) + " " + REG_PING_TAIL
+    return "🏛️ @everyone " + " ".join(f"<@&{i}>" for i in reg_ping_ids()) + " " + REG_PING_TAIL
 
 
 async def build_registratum_top(thread) -> None:
@@ -135,7 +135,7 @@ async def build_registratum_top(thread) -> None:
         except discord.HTTPException as e:
             log.warning("Регистратум: старые сообщения: %s", e)
     try:
-        ping = await thread.send(reg_ping_text(), allowed_mentions=discord.AllowedMentions(roles=True))
+        ping = await thread.send(reg_ping_text(), allowed_mentions=discord.AllowedMentions(roles=True, everyone=True))
         panel = await thread.send(embed=registratum_embed(), view=RegistrationView())
         arrivals = await thread.send("🎖️ Для старших офицеров:", view=ArrivalsView())
     except discord.HTTPException as e:
@@ -145,7 +145,7 @@ async def build_registratum_top(thread) -> None:
         await panel.pin(reason="Меню Регистратума")
     except discord.HTTPException:
         pass
-    data.update({"reg_ping": ping.id, "arrivals": arrivals.id, "reg_pinged": 1, "top_v1": 1})
+    data.update({"reg_ping": ping.id, "arrivals": arrivals.id, "reg_pinged": 1, "top_v1": 1, "top_v2": 1})
     _save_threads(data)
     save_greetings({})
 
@@ -250,7 +250,7 @@ class ArrivalsView(discord.ui.View):
 async def setup_registratum_extras(client: discord.Client, thread: discord.Thread) -> None:
     """Один раз: наверху — пинг всех ролей, под ним меню и кнопка «Новоприбывшие»."""
     data = _threads()
-    if not data.get("top_v1"):
+    if not data.get("top_v2"):   # v2: в пинге наверху — ещё и @everyone
         await build_registratum_top(thread)
         return
     if not data.get("arrivals"):

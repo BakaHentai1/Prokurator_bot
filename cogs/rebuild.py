@@ -74,7 +74,7 @@ async def rebuild_registratum(client: discord.Client) -> str:
     from cogs import registration as R
     data = R._threads()
     old = await get_thread(client, data.get("registratum"))
-    for k in ("registratum", "top_v1", "reg_ping", "arrivals", "reg_pinged"):
+    for k in ("registratum", "top_v1", "top_v2", "reg_ping", "arrivals", "reg_pinged"):
         data.pop(k, None)
     R._save_threads(data)
     await _drop(old)

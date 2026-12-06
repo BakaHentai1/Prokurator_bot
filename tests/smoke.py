@@ -1260,7 +1260,7 @@ async def t_reg_top():
     sent = [e for e in F.log if e[0] == "send" and e[1] == th.name]
     assert all(f"<@&{i}>" in sent[0][2] for i in (9, 4, 2, 3)), sent   # первым — пинг всех ролей
     assert "РЕГИСТРАТУМ" in sent[1][2] and "старших офицеров" in sent[2][2], sent
-    assert RG._threads()["top_v1"] == 1
+    assert RG._threads()["top_v2"] == 1 and "@everyone" in sent[0][2]
     from cogs.util import ping_users
     await ping_users(th, [77], "Ave")
     await asyncio.sleep(2.2)
