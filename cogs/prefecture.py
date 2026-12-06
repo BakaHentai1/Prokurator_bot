@@ -568,8 +568,8 @@ async def close_order(client: discord.Client, oid: int, by_id: int, comment: str
 
 def fabrum_plus_mentions(guild: Optional[discord.Guild]) -> str:
     """Пинг всех от Фабрума и выше (и Префекта) — при новой ветке в Префектуре."""
-    ids = [config.FABRUM_ROLE_ID, config.CENTURION_ROLE_ID, config.LEGATE_ROLE_ID, config.SENATE_ROLE_ID,
-           config.CONSUL_ROLE_ID, config.PRINCEPS_ROLE_ID]
+    ids = [config.FABRUM_ROLE_ID, config.CENTURION_ROLE_ID, config.LEGATE_ROLE_ID, config.CONSUL_ROLE_ID,
+           config.SENATE_ROLE_ID, config.PRINCEPS_ROLE_ID]
     if guild is not None:
         ids += [r.id for r in guild.roles if "префект" in r.name.casefold()]
     seen = []
@@ -1262,8 +1262,8 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
                 await edit_cached(thread.get_partial_message(int(prow[0])), embed=panel_embed(), view=prefecture_panel()())
         except discord.HTTPException as e:
             log.warning("Ветка панели Префектуры: %s", e)
-        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'panel_pinged'").fetchone():
-            await ping_panel_thread(client, thread)  # один раз — для уже созданной ветки
+        if not db.conn.execute("SELECT 1 FROM meta WHERE key = 'panel_ping'").fetchone():
+            await ping_panel_thread(client, thread)  # пинга ролей в ветке нет — поставить (он остаётся)
         await move_lists_to_thread(client, channel)
         return thread
     try:
