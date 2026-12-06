@@ -1217,6 +1217,28 @@ async def t_treasury():
     assert "u" in TR.wallet_embed(guild.members[1]).title and TR.rich_embed().description
 
 
+@check("Ветки: новичка с ролью зовём лично (пинг на 15 минут) — склады, арена; роли не перепинговываем")
+async def t_invite_all():
+    from cogs import util as U
+    config.FABRUM_ROLE_ID = 30
+    role = lambda i: types.SimpleNamespace(id=i, name=f"r{i}")
+    before = types.SimpleNamespace(id=8, bot=False, roles=[role(1)])
+    after = types.SimpleNamespace(id=8, bot=False, roles=[role(1), role(30)],
+                                  guild=types.SimpleNamespace(roles=[], default_role=role(0)))
+    assert U.gained(before, after, [30]) and not U.gained(after, after, [30])
+    th = F.Thread("📦 Склад", Text("секретариум"))
+    F.chans[th.id] = th
+    orig = (W.db.all, W.thread_id)
+    W.db.all = lambda: [{"id": 1, "category": "general", "name": "Склад"}, {"id": 2, "category": "personal", "name": "Мой"}]
+    W.thread_id = lambda wid: th.id if wid == 1 else None
+    try:
+        n = await W.invite_to_warehouses(F.client(), before, after)
+    finally:
+        W.db.all, W.thread_id = orig
+    sent = [e for e in F.log if e[0] == "send" and e[1] == th.name]
+    assert n == 1 and "<@8>" in sent[-1][2] and "<@&" not in sent[-1][2], sent
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess

@@ -104,6 +104,21 @@ async def ping_users(thread, user_ids, text: str = "открыт доступ к
     return msg
 
 
+def gained(before, after, role_ids) -> bool:
+    """Получил ли человек доступ: раньше ни одной из ролей не было, теперь есть."""
+    ids = {int(i) for i in role_ids if i}
+    had = any(r.id in ids for r in getattr(before, "roles", []))
+    has = any(r.id in ids for r in getattr(after, "roles", []))
+    return has and not had
+
+
+async def invite(thread, member, text: str) -> bool:
+    """Новичок с ролью — позвать лично (пинг удалится через 15 минут); уже в ветке — ничего."""
+    if thread is None or await in_thread(thread, member.id):
+        return False
+    return await ping_users(thread, [member.id], text) is not None
+
+
 async def in_thread(thread, uid: int) -> bool:
     try:
         await thread.fetch_member(uid)

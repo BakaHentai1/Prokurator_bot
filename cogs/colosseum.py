@@ -1556,6 +1556,18 @@ class Colosseum(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        """Стал легионером, союзником или гладиатором — лично позвать в Арену (пинг удалится через 15 минут)."""
+        if {r.id for r in before.roles} == {r.id for r in after.roles}:
+            return
+        from cogs.util import gained, invite
+        glad = discord.utils.get(after.guild.roles, name=GLADIATOR_ROLE)
+        ids = [config.MEMBER_ROLE_ID, config.ALLY_ROLE_ID, glad.id if glad else 0]
+        if gained(before, after, ids):
+            await invite(await get_thread(self.bot, db.meta("arena_thread")), after,
+                         "тебе открыта Арена Колизея: дуэли, лев, турниры")
+
     async def cog_load(self) -> None:
         self.ticker.start()
 

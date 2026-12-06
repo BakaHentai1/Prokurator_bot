@@ -11,6 +11,7 @@
    легионера и пишет новичку в личку; при отказе — сообщает причину.
 """
 import asyncio
+import re
 import json
 import logging
 from datetime import datetime, timezone
@@ -848,6 +849,22 @@ class Registration(commands.Cog):
             log.info("Поприветствовал новичка %s (%s)", member, member.id)
         except discord.HTTPException as e:
             log.error("Не удалось поприветствовать %s: %s", member, e)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        """Стал старшим офицером (выдаёт роли) — лично позвать в Регистратум и Принципию (пинг — на 15 минут)."""
+        if after.guild.id != config.GUILD_ID or {r.id for r in before.roles} == {r.id for r in after.roles}:
+            return
+        from cogs.util import gained, invite
+        ids = [int(x) for x in re.findall(r"<@&(\d+)>", reviewer_mentions())]
+        if not gained(before, after, ids):
+            return
+        reg = await _get_thread(self.bot, "registratum")
+        if isinstance(reg, discord.Thread):
+            await invite(reg, after, "здесь Регистратум: встречаем новичков")
+        pr = await _get_thread(self.bot, "principia")
+        if isinstance(pr, discord.Thread):
+            await invite(pr, after, "здесь Принципия: анкеты новичков")
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:

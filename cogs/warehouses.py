@@ -15,6 +15,7 @@
    обычные склады — в «Секретариум», личные — владельцу в личку.
 """
 import asyncio
+import re
 import logging
 import sqlite3
 import time
@@ -2005,11 +2006,43 @@ ACTION_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in A
 STATUS_CHOICES = [app_commands.Choice(name=label, value=key) for key, (label, _) in STATUSES.items()]
 
 
+def audience_roles(category: str, guild) -> set[int]:
+    """Роли, которых зовут в ветку склада (те же, что в пинге при создании)."""
+    from cogs.prefecture import fabrum_plus_mentions
+    text = officer_mentions(guild) if category == "officer" else fabrum_plus_mentions(guild)
+    return {int(x) for x in re.findall(r"<@&(\d+)>", text)}
+
+
+async def invite_to_warehouses(client: discord.Client, before: discord.Member, after: discord.Member) -> int:
+    """Выдали роль — лично позвать в ветки складов, которые она открывает (пинг удалится через 15 минут).
+    Роли заново не перепинговываем: человек держится в ветке за счёт пинга своей роли."""
+    from cogs.util import gained, invite
+    n = 0
+    for cat in ("general", "officer"):
+        if not gained(before, after, audience_roles(cat, after.guild)):
+            continue
+        for wh in db.all():
+            if wh["category"] != cat or not thread_id(wh["id"]):
+                continue
+            thread = await _get_thread(client, thread_id(wh["id"]))
+            if thread is None or getattr(thread, "archived", False) and getattr(thread, "locked", False):
+                continue
+            if await invite(thread, after, f"тебе открыт склад «{wh['name']}»"):
+                n += 1
+                await asyncio.sleep(1)   # не упираться в лимиты Discord
+    return n
+
+
 class Warehouses(commands.Cog):
     sklad = app_commands.Group(name="склад", description="Учёт складов Легиона", guild_only=True)
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        if {r.id for r in before.roles} != {r.id for r in after.roles}:
+            await invite_to_warehouses(self.bot, before, after)
 
     async def cog_load(self) -> None:
         self.reminders.start()
