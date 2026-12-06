@@ -551,17 +551,19 @@ async def submit_application(
 # ---------- анкета новичка ----------
 
 class ApplicationModal(discord.ui.Modal, title="Заявка в Легион"):
-    nickname = discord.ui.TextInput(label="Ник в Foxhole", max_length=64)
+    nickname = discord.ui.TextInput(label="Ник в Foxhole (до 32 символов)", min_length=2, max_length=32)
     online = discord.ui.TextInput(
         label="Часовой пояс и время онлайна",
         placeholder="Например: МСК, по вечерам 19:00–23:00",
-        max_length=100,
+        min_length=2,
+        max_length=60,
     )
     experience = discord.ui.TextInput(
         label="Опыт в Foxhole",
         style=discord.TextStyle.paragraph,
-        placeholder="Сколько часов, в каких полках/кланах были, кем любите играть",
-        max_length=500,
+        placeholder="Сколько часов, в каких полках/кланах были, кем любите играть (до 300 символов)",
+        min_length=5,
+        max_length=300,
     )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
@@ -579,18 +581,19 @@ class ApplicationModal(discord.ui.Modal, title="Заявка в Легион"):
 
 
 class AllyModal(discord.ui.Modal, title="Заявка союзника"):
-    nickname = discord.ui.TextInput(label="Ник в Foxhole", max_length=64)
+    nickname = discord.ui.TextInput(label="Ник в Foxhole (до 32 символов)", min_length=2, max_length=32)
     unit = discord.ui.TextInput(
         label="Ваш полк / клан",
         placeholder="Название",
-        max_length=100,
+        min_length=2,
+        max_length=50,
     )
     tag = discord.ui.TextInput(label="Тег клана (появится перед ником)", placeholder="Например: GA.RU",
-                               max_length=10, required=False)
+                               max_length=8, required=False)
     position = discord.ui.TextInput(
         label="Ваша должность в нём",
         placeholder="Например: офицер, логист, рядовой",
-        max_length=100,
+        max_length=40,
         required=False,
     )
 
@@ -611,15 +614,15 @@ class AllyModal(discord.ui.Modal, title="Заявка союзника"):
 
 
 class WardenModal(discord.ui.Modal, title="Заявка вардена"):
-    nickname = discord.ui.TextInput(label="Ник в Foxhole", max_length=64)
+    nickname = discord.ui.TextInput(label="Ник в Foxhole (до 32 символов)", min_length=2, max_length=32)
     unit = discord.ui.TextInput(
         label="Ваш полк / клан",
         placeholder="Название",
-        max_length=100,
+        max_length=50,
         required=False,
     )
     tag = discord.ui.TextInput(label="Тег клана (появится перед ником)", placeholder="Например: GA.RU",
-                               max_length=10, required=False)
+                               max_length=8, required=False)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await submit_application(
@@ -637,7 +640,7 @@ class WardenModal(discord.ui.Modal, title="Заявка вардена"):
 
 
 def clean_tag(tag: str) -> str:
-    return re.sub(r"[\[\]()<>{}|]", "", (tag or "")).strip()[:10]
+    return re.sub(r"[\[\]()<>{}|]", "", (tag or "")).strip()[:8]
 
 
 async def set_nick(member: discord.Member, nickname: str) -> None:
@@ -742,7 +745,7 @@ class RejectModal(discord.ui.Modal, title="Отклонение заявки"):
     reason = discord.ui.TextInput(
         label="Причина (её увидит заявитель)",
         style=discord.TextStyle.paragraph,
-        max_length=500,
+        max_length=300,
         required=False,
     )
 
