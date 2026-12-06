@@ -956,6 +956,8 @@ async def t_cert_game():
         assert [(r["user_id"], r["points"], r["wins"]) for r in top] == [(1, 30, 1), (2, 10, 0), (3, 0, 0)], top
         assert any(e[0] == "thread-edit" and e[2].get("archived") for e in F.log), "ветка не закрыта"
         assert any(e[0] == "send" and "итоги" in e[2] for e in F.log)
+        assert C.load_log()[-1]["kind"] == "certamen" and "Своя игра №" in C.matches_embed().description
+        assert not any(e[0] == "send" and "Своя игра №" in e[2] and "итоги" in e[2] for e in F.log)  # без карточки
         assert "ЗНАТОКОВ" in C.top_embeds()[1].title
         _, err3 = await CE.start_game(cl, types.SimpleNamespace(id=5))
         assert err3 and "Следующая игра" in err3

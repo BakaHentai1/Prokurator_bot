@@ -548,25 +548,19 @@ async def publish(client: discord.Client, s: dict, rows: list[dict], winner: Opt
                 await ch.get_partial_message(s["announce_id"]).delete()
             except discord.HTTPException:
                 pass
-    try:
-        where = await colosseum.arena_out(client)
-        if where is not None and rows:
-            short = discord.Embed(
-                title=f"🏛️ Своя игра №{s['id']} — итоги", color=BRONZE,
-                description=(f"👑 Победитель: <@{winner['user_id']}> — **{winner['points']}** очк."
-                             if winner else "👑 Победитель не определён.")
-                + f"\nУчастников: {len(rows)}" + (f" · {thread.mention}" if thread is not None else ""))
+    try:  # итог — строкой в общей таблице «Последние бои и игры» под панелью Арены (без карточек)
+        if rows:
+            name = "—"
             if winner:
-                member = None
-                guild = getattr(where, "guild", None)
-                if guild is not None and hasattr(guild, "get_member"):
-                    member = guild.get_member(winner["user_id"])
-                if member is not None and hasattr(member, "display_avatar"):
-                    short.set_thumbnail(url=member.display_avatar.url)
-            await where.send(embed=short, allowed_mentions=discord.AllowedMentions.none())
+                guild = client.get_guild(config.GUILD_ID) if hasattr(client, "get_guild") else None
+                member = guild.get_member(winner["user_id"]) if guild is not None else None
+                name = getattr(member, "display_name", None) or f"#{winner['user_id']}"
+            colosseum.add_log({"ts": int(time.time()), "kind": "certamen", "sid": s["id"],
+                               "winner": name if winner else None, "points": winner["points"] if winner else 0,
+                               "players": len(rows), "questions": s["q_done"]})
         await colosseum.update_top(client)
     except Exception as e:  # арена — не главное, итоги уже в ветке
-        log.warning("Итоги своей игры в арену: %s", e)
+        log.warning("Итоги своей игры в таблицу: %s", e)
     if thread is not None:
         asyncio.create_task(close_later(thread))
 

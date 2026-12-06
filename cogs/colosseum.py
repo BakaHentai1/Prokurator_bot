@@ -208,19 +208,20 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
     except discord.HTTPException as e:
         log.warning("Ветка арены: %s", e)
         return thread or channel
-    if db.meta("fight_cards_cleaned") != "1" and thread is not None:  # старые карточки итогов боёв — убрать
+    if db.meta("fight_cards_cleaned") != "2" and thread is not None:  # старые карточки итогов боёв и игр — убрать
         try:
             me = thread.guild.me.id
             async for m in thread.history(limit=500):
                 t = m.embeds[0].title if m.author.id == me and m.embeds else ""
-                if t and " vs " in t and (t.startswith("⚔️") or t.startswith("🦁")):
+                if t and ((" vs " in t and (t.startswith("⚔️") or t.startswith("🦁")))
+                          or (t.startswith("🏛️ Своя игра") and "итоги" in t)):
                     try:
                         await m.delete()
                     except discord.HTTPException:
                         pass
         except (discord.HTTPException, AttributeError):
             pass
-        db.set_meta("fight_cards_cleaned", "1")
+        db.set_meta("fight_cards_cleaned", "2")
     if db.meta("arena_cleaned") != "1":  # старая панель прямо в канале больше не нужна
         try:
             for m in await channel.pins():
@@ -366,11 +367,15 @@ def add_log(entry: dict) -> None:
 
 
 def matches_embed() -> discord.Embed:
-    """10 последних боёв: кто, каким классом, итог и короткое описание."""
+    """10 последних боёв и своих игр: кто, каким классом, итог и короткое описание."""
     from cogs.operations import local_tz
     lines = []
     for r in reversed(load_log()[-10:]):
         when = datetime.fromtimestamp(r["ts"], local_tz()).strftime("%d.%m %H:%M")
+        if r.get("kind") == "certamen":
+            res = f"👑 **{r['winner']}** — {r['points']} очк." if r.get("winner") else "без победителя"
+            lines.append(f"`{when}` 🏛️ Своя игра №{r['sid']} · {res} · {r['players']} уч.")
+            continue
         kind = {"lion": "🦁", "tour": "🦁🏆"}.get(r.get("kind"), "⚔️")
         a, b = f"{r['a_cls']} {r['a']}", f"{r['b_cls']} {r['b']}"
         if r.get("winner") == "a":
@@ -381,8 +386,8 @@ def matches_embed() -> discord.Embed:
             res = f"{a} 🤝 {b}"
         extra = f" · {r['note']}" if r.get("note") else ""
         lines.append(f"`{when}` {kind} {res} · {r['rounds']} р., {r['score']}{extra}")
-    e = discord.Embed(title="📜 Последние бои", color=discord.Color.dark_red(),
-                      description="\n".join(lines) or "Боёв ещё не было.")
+    e = discord.Embed(title="📜 Последние бои и игры", color=discord.Color.dark_red(),
+                      description="\n".join(lines) or "Боёв и игр ещё не было.")
     e.set_footer(text="Жирным — победитель · ➜ кто кого одолел · 🤝 ничья")
     return e
 
@@ -889,7 +894,7 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                  "rounds": duel.rounds, "score": f"{max(duel.fa.hp, 0)}:{max(duel.fb.hp, 0)} HP",
                  "note": ", ".join(note)})
         await make_gladiators(client, [a, b])
-        # итог — только в ветке боя (с кнопкой реванша) и строкой в таблице «Последние бои»; карточек в Арене нет
+        # итог — только в ветке боя (с кнопкой реванша) и строкой в таблице «Последние бои и игры»; карточек в Арене нет
         view = rematch_view(a.id, b.id if b is not None else LION_ID) if tournament_id is None else None
         await thread.send(text + f"\n\n*Ветка закроется через {'минуту' if view else '20 секунд'}.*",
                           **({"view": view} if view else {}))
@@ -1477,7 +1482,7 @@ class ColosseumPanel(discord.ui.View):
 
     @discord.ui.select(placeholder="🏟️ Колизей…", custom_id="col:menu", options=[
         discord.SelectOption(label="Арена — лучшие бойцы", value="arena", emoji="🏆"),
-        discord.SelectOption(label="Последние бои", value="matches", emoji="📜"),
+        discord.SelectOption(label="Последние бои и игры", value="matches", emoji="📜"),
         discord.SelectOption(label="Рейтинг знатоков", value="scholars", emoji="🧠"),
         discord.SelectOption(label="Богачи и мой кошелёк", value="rich", emoji="💰"),
         discord.SelectOption(label="Объявить турнир (командование)", value="tournament", emoji="🦁"),
@@ -1510,7 +1515,7 @@ def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏟️ КОЛИЗЕЙ",
         description="⚔️ Дуэль — бой в закрытой ветке: класс гладиатора, ярость и 💥 добивание, "
-                    "итог — в таблице «Последние бои» ниже, реванш — кнопкой в ветке боя.\n🦁 Лев — тренировка со зверем, на рейтинг не влияет.\n"
+                    "итог — в таблице «Последние бои и игры» ниже, реванш — кнопкой в ветке боя.\n🦁 Лев — тренировка со зверем, на рейтинг не влияет.\n"
                     "🏛️ Своя игра — 10 вопросов о Риме в отдельной ветке. 🦁 Турниры — в меню.\n"
                     "Под панелью — рейтинги бойцов и знатоков.",
         color=discord.Color.dark_red(),
