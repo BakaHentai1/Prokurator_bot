@@ -41,9 +41,36 @@ async def ping_briefly(where, text: str, seconds: int = 60, roles: bool = True, 
     return msg
 
 
+def _ping_marker(text: str) -> str:
+    """Хвост пинга после упоминаний ролей («— здесь панель Консулата.») — по нему узнаём старые пинги."""
+    return text.rsplit(">", 1)[-1].strip()
+
+
+async def drop_old_pings(thread, text: str, keep: Optional[int] = None, limit: int = 200) -> int:
+    """Удалить прежние пинги бота в этой ветке (кроме keep) — чтобы был один. Узнаём по началу хвоста
+    («— здесь панель …», «— арена здесь…»): так находятся и пинги со старым текстом."""
+    marker = _ping_marker(text)
+    me = getattr(getattr(thread, "guild", None), "me", None)
+    if not marker or me is None or not hasattr(thread, "history"):
+        return 0
+    n = 0
+    try:
+        async for m in thread.history(limit=limit):
+            if m.author.id == me.id and m.id != keep and m.role_mentions and marker[:14] in m.content:
+                try:
+                    await m.delete()
+                    n += 1
+                except discord.HTTPException:
+                    pass
+    except discord.HTTPException as e:
+        log.warning("Старые пинги в %s: %s", getattr(thread, "name", thread), e)
+    return n
+
+
 async def reping(thread, text: str, old_id: Optional[int] = None) -> Optional[int]:
     """Новый пинг ролей в ветке вместо добавления по одному: упомянутые роли попадают в ветку без
-    системного «добавляет … к ветке» (его нельзя удалить). Старый пинг убирается — в ветке всегда один."""
+    системного «добавляет … к ветке» (его нельзя удалить). Все прежние такие пинги убираются —
+    в ветке всегда один."""
     try:
         msg = await thread.send(text, allowed_mentions=discord.AllowedMentions(roles=True, users=False,
                                                                                everyone=False))
@@ -55,6 +82,7 @@ async def reping(thread, text: str, old_id: Optional[int] = None) -> Optional[in
             await thread.get_partial_message(int(old_id)).delete()
         except discord.HTTPException:
             pass
+    await drop_old_pings(thread, text, keep=msg.id)
     return msg.id
 
 

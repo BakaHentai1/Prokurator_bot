@@ -331,6 +331,14 @@ class Panels(commands.Cog):
         for key in KEYS:
             try:
                 await ensure(self.bot, key)
+                state = _get(key)
+                if state.get("ping") and not state.get("pings_clean"):  # лишние старые пинги — убрать один раз
+                    from cogs.util import drop_old_pings, get_thread
+                    thread = await get_thread(self.bot, state.get("thread"))
+                    if thread is not None:
+                        await drop_old_pings(thread, ping_text(key), keep=state["ping"])
+                        state["pings_clean"] = 1
+                        _put(key, state)
                 await sync_members(self.bot, key)
             except Exception:
                 log.exception("Панель %s", key)
