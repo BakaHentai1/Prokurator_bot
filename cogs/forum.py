@@ -15,7 +15,10 @@ log = logging.getLogger(__name__)
 STATE = config.DATA_DIR / "forum.json"
 
 def reminder() -> discord.Embed:
-    reg = f"<#{config.REGISTRATUM_CHANNEL_ID}>" if config.REGISTRATUM_CHANNEL_ID else "Регистратум"
+    # Регистратум — ветка, её id бот хранит сам (REGISTRATUM_CHANNEL_ID в .env может быть устаревшим)
+    from cogs.registration import _threads
+    rid = _threads().get("registratum") or config.REGISTRATUM_CHANNEL_ID
+    reg = f"<#{rid}>" if rid else "Регистратум"
     return discord.Embed(
         title="🏛️ Форум — открытый чат",
         description="Здесь бывают чужие глаза.\n"
@@ -58,12 +61,12 @@ async def post_reminder(client: discord.Client) -> None:
     if channel is None:
         return
     data = _load()
-    if data.get("reminder") and data.get("v") != 2:  # текст напоминания обновился — поправить висящее
+    if data.get("reminder") and data.get("v") != 3:  # текст напоминания обновился — поправить висящее
         try:
             await channel.get_partial_message(data["reminder"]).edit(embed=reminder())
         except discord.HTTPException:
             pass
-        data["v"] = 2
+        data["v"] = 3
         _save(data)
     if time.time() - data.get("ts", 0) < 24 * 3600:
         return  # раз в сутки (перезапуск бота не сбивает)
@@ -82,7 +85,7 @@ async def post_reminder(client: discord.Client) -> None:
         return
     data["reminder"] = msg.id
     data["ts"] = int(time.time())
-    data["v"] = 2
+    data["v"] = 3
     _save(data)
 
 
