@@ -592,30 +592,6 @@ def thread_name(wh: dict) -> str:
     return f"{icon} {place} — {wh['name']}"[:100]
 
 
-async def _add_people(thread, wh: dict, mark: str) -> None:
-    people = {wh["owner_id"]}  # личный склад: в ветку — только владелец
-    for uid in people:
-        try:
-            await thread.add_user(discord.Object(id=uid))
-        except discord.HTTPException:
-            pass
-        await asyncio.sleep(0.3)
-    _meta_set(f"wh_joined:{wh['id']}", mark)
-
-
-async def add_command(thread, wh: dict) -> None:
-    """Добавить в ветку (без пинга) владельца и нужные звания — ветка появится у них слева.
-    Личный склад — командование; офицерский — офицеры; общий — офицеры и Фабрумы. Идёт в фоне."""
-    # Владельца приводит в ветку упоминание в первом сообщении склада, а не add_user:
-    # иначе Discord пишет «добавляет … к ветке», которое нельзя удалить.
-    return
-    mark = f"{thread.id}:v2:{wh['category']}"
-    if _meta_get(f"wh_joined:{wh['id']}") in (mark, mark + ":busy"):
-        return
-    _meta_set(f"wh_joined:{wh['id']}", mark + ":busy")
-    asyncio.get_running_loop().create_task(_add_people(thread, wh, mark))
-
-
 async def delete_thread(client: discord.Client, wid: int) -> None:
     thread = await _get_thread(client, thread_id(wid))
     if thread is not None:
@@ -668,7 +644,6 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
                 await thread.edit(archived=False, locked=False)
             if thread.name != thread_name(wh):
                 await thread.edit(name=thread_name(wh))
-            await add_command(thread, wh)
             card = _meta_get(f"wh_card:{wid}")
             if card:
                 try:
@@ -690,7 +665,6 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
             thread = await target.create_thread(name=thread_name(wh), auto_archive_duration=10080,
                                                 type=discord.ChannelType.public_thread, reason=f"Склад №{wid}")
         _meta_set(f"wh_thread:{wid}", str(thread.id))
-        await add_command(thread, wh)
         intro = f"<@{wh['owner_id']}>"
         roles_ping = False
         if personal:

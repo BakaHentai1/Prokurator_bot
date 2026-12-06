@@ -1,5 +1,5 @@
 """Поддельный Discord для автопроверок: каналы, ветки, сообщения. Все действия пишутся в log."""
-import asyncio, types, discord
+import types, discord
 log=[]
 class Msg:
     _n=100

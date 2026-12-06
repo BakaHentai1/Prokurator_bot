@@ -230,8 +230,6 @@ async def ensure_pinned(client: discord.Client) -> bool:
     return added
 
 
-ensure_sigil = ensure_pinned
-
 
 class AddClanModal(discord.ui.Modal, title="Добавить клан"):
     link = discord.ui.TextInput(label="Ссылка-приглашение", max_length=100, placeholder="https://discord.gg/…")

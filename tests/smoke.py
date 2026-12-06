@@ -32,7 +32,7 @@ for name in ("FABRUM_ROLE_ID", "CENTURION_ROLE_ID", "LEGATE_ROLE_ID", "SENATE_RO
 config.REVIEWER_ROLE_IDS = []
 
 import fakes as F  # noqa: E402
-from fakes import Text, types as _t  # noqa: E402,F401
+from fakes import Text  # noqa: E402
 import cogs.janitor as J  # noqa: E402
 import cogs.prefecture as P  # noqa: E402
 import cogs.warehouses as W  # noqa: E402
@@ -709,7 +709,6 @@ async def t_consulate_thread():
 
 @check("Консулат: Легат — только операция, сбор на добычу и голосование; новых — перепинг, из веток не удаляем")
 async def t_legate():
-    import time as _time
     import cogs.consulate as CO
     import cogs.panels as PN
     import cogs.prefecture as PR
@@ -746,7 +745,6 @@ async def t_legate():
         th.remove_user = lambda u: removed.append(u.id) or asyncio.sleep(0)
         PN._put("consulate", {"thread": th.id, "msg": 1, "pinged": 1, "cleaned": 1})
         cog = PN.Panels(F.client())
-        import cogs.janitor as JN
         await cog.on_member_update(pleb, types.SimpleNamespace(id=8, bot=False, roles=[role(52, "Легат")]))
         pings = [e for e in F.log if e[0] == "send" and e[1] == th.name]
         assert pings and "<@8>" in pings[-1][2] and "<@&" not in pings[-1][2], pings  # лично, роли не перепинговываем
@@ -789,7 +787,6 @@ async def t_senate_thread():
 @check("Урон (данные Aedile): названия по-русски, попадания, бункер, кнопка в Префектуре")
 async def t_damage():
     import cogs.damage as DM
-    import cogs.compact as C
     assert DM.resolve("пурити", "w").startswith("250mm") and DM.resolve("150мм", "w") == "150mm"
     assert DM.resolve("траншея т3", "t") == "Trench (T3)" and DM.resolve("флуд", "t") == "Battle Tank Flood"
     d = DM.answer("пурити", "бункер т3").description
@@ -855,7 +852,7 @@ async def t_clans():
         g = types.SimpleNamespace(id=CL.SIGIL_GUILD_ID, name="The Colonial Sigil", icon=None, banner=None, splash=None)
         return types.SimpleNamespace(guild=g, approximate_member_count=13000)
     cl.fetch_invite = fetch_sigil
-    assert await CL.ensure_sigil(cl)
+    assert await CL.ensure_pinned(cl)
     clans = CL.load()
     assert clans[0]["main"] and clans[0]["name"] == "The Colonial Sigil" and all(c.get("msg") for c in clans)
     d = CL.table_embed().description

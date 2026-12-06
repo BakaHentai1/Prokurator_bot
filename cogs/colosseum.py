@@ -13,7 +13,6 @@
 
 Титулы по победам: Тирон → Гладиатор → Ветеран арены → Примус палус → Легенда Колизея.
 Турниры: объявляют Принцепс, Консулы, Сенат; победитель получает роль «Чемпион Арены».
-Старый «Вопрос дня» заменён «Своей игрой»: его прошлые сообщения просто убираются через сутки.
 /колизей — закреплённая панель. Данные — в отдельном файле data/colosseum.db.
 """
 import asyncio
@@ -409,10 +408,6 @@ ROUND_PAUSE = 1
 LION_ID = 0
 
 
-def move_icon(m: str) -> str:
-    return "🕸️" if m == "tangled" else G.MOVES[m][0]
-
-
 class ClassView(discord.ui.View):
     """Перед боем каждый выбирает класс гладиатора (30 секунд, иначе — случайный)."""
 
@@ -504,9 +499,6 @@ class Duel:
     @property
     def fb(self) -> G.Fighter:
         return self.f[LION_ID if self.lion else self.b.id]
-
-    def bars(self) -> str:
-        return f"{G.bar(self.fa)}\n{G.bar(self.fb)}"
 
     def card(self, rnd: int, result: Optional[dict] = None) -> discord.Embed:
         """Карточка раунда: до ходов — кто уже сходил; после — кто что сделал и сколько урона нанёс."""
@@ -1450,37 +1442,6 @@ async def finish_tournament(client: discord.Client, tid: int, winner_id: int) ->
     asyncio.create_task(cleanup_tournament(client, tid, final.id))
 
 
-# ================= ВОПРОС ДНЯ (старый, только уборка) =================
-
-class QuizButton(discord.ui.DynamicItem[discord.ui.Button], template=r"quiz:(?P<pid>[0-9]+):(?P<idx>[0-9])"):
-    def __init__(self, pid: int, idx: int, emoji: Optional[str] = None) -> None:
-        super().__init__(discord.ui.Button(emoji=emoji, style=discord.ButtonStyle.secondary,
-                                           custom_id=f"quiz:{pid}:{idx}"))
-        self.pid = pid
-        self.idx = idx
-
-    @classmethod
-    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match, /):
-        return cls(int(match["pid"]), int(match["idx"]))
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        await say(interaction, "«Вопрос дня» заменён «🏛️ Своей игрой» — она в меню Арены Колизея.")
-
-
-async def drop_quizzes(client: discord.Client, older_than: int = 0) -> None:
-    """Закрывает и удаляет из канала прошлые вопросы (очки знатоков сохраняются)."""
-    border = int(time.time()) - older_than
-    for old in db.q("SELECT * FROM quiz_posts WHERE message_id IS NOT NULL AND posted_at <= ?", (border,)):
-        db.x("UPDATE quiz_posts SET status = 'closed', message_id = NULL WHERE id = ?", (old["id"],))
-        ch = client.get_channel(old["channel_id"])
-        if ch:
-            try:
-                await ch.get_partial_message(old["message_id"]).delete()
-            except discord.HTTPException:
-                pass
-            await asyncio.sleep(0.5)
-
-
 # ================= ПАНЕЛЬ =================
 
 class ColosseumPanel(discord.ui.View):
@@ -1602,11 +1563,6 @@ class Colosseum(commands.Cog):
                 await start_round(self.bot, t["id"], players)
             except Exception:
                 log.exception("Старт турнира %s", t["id"])
-        # старые сообщения «Вопроса дня» убираются через сутки (его заменила «Своя игра»)
-        try:
-            await drop_quizzes(self.bot, older_than=24 * 3600)
-        except Exception:
-            log.exception("Уборка вопроса дня")
 
     @ticker.before_loop
     async def before_ticker(self) -> None:
@@ -1655,5 +1611,5 @@ async def setup(bot: commands.Bot) -> None:
     global db
     db = DB(DB_PATH)
     bot.add_view(ColosseumPanel())
-    bot.add_dynamic_items(TButton, QuizButton, RematchButton)
+    bot.add_dynamic_items(TButton, RematchButton)
     await bot.add_cog(Colosseum(bot))

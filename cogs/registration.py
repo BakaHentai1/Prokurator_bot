@@ -364,12 +364,6 @@ async def make_pleb(member: discord.Member, delay: float = 0) -> None:
         log.error("Роли новичка %s: %s (роль бота должна стоять выше всех званий)", member, e)
 
 
-def remember_greeting(user_id: int, message: discord.Message) -> None:
-    data = load_greetings()
-    data[str(user_id)] = [message.channel.id, message.id]
-    save_greetings(data)
-
-
 async def delete_greeting(client: discord.Client, user_id: int) -> None:
     """Удаляет приветствие человека из Регистратума, если оно ещё висит."""
     data = load_greetings()

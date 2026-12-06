@@ -243,10 +243,3 @@ def status(f: Fighter) -> str:
     if f.tangled:
         lines.append("🕸️ В сети — пропустит ход")
     return "\n".join(lines)
-
-
-def bar(f: Fighter) -> str:
-    filled = round(max(f.hp, 0) / f.max_hp * 10)
-    rage = "" if f.lion else f" · 🔥{f.rage}" + (" **💥 готов!**" if f.can_finish() else "")
-    net = " · 🕸️ в сети" if f.tangled else ""
-    return f"**{f.title}** {'❤️' * filled}{'🖤' * (10 - filled)} {max(f.hp, 0)}{rage}{net}"

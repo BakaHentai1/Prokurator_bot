@@ -3,8 +3,8 @@
 Ветка — приватная, в неё зовут пингом нужные роли (пинг остаётся, иначе ветка пропадает из списка).
 Всё, что публикуют из ветки (голосования, эдикты, представления, поручения), уходит в сам канал.
 Состояние — data/panels.json: {ключ: {"thread", "msg", "pinged", "ping", "cleaned"}}.
-Новых людей в ветку не добавляем по одному (Discord пишет неудаляемое «добавляет … к ветке»),
-а перепинговываем роли: старый пинг удаляется, в ветке всегда один.
+Новых людей не добавляем по одному (Discord пишет неудаляемое «добавляет … к ветке»): постоянный пинг ролей
+в ветке один, новичка зовём личным пингом, который сразу удаляется. Из веток никого не удаляем.
 """
 import asyncio
 import json
@@ -169,31 +169,6 @@ def mentions(key: str) -> str:
 
 def ping_text(key: str) -> str:
     return f"🏛️ {mentions(key)} — здесь панель {_spec(key)['title']}."
-
-
-_reping_wait: set[str] = set()
-REPING_DELAY = 5
-
-
-async def reping_panel(client: discord.Client, key: str, delay: Optional[float] = None) -> None:
-    """Добавить новичков — перепинговать роли ветки (через 5 с: несколько смен ролей — один пинг)."""
-    if key in _reping_wait or not mentions(key):
-        return
-    _reping_wait.add(key)
-    try:
-        await asyncio.sleep(REPING_DELAY if delay is None else delay)
-        from cogs.util import get_thread, reping
-        thread = await get_thread(client, _get(key).get("thread"), unarchive=True)
-        if thread is None:
-            return
-        state = _get(key)
-        new = await reping(thread, ping_text(key), state.get("ping"))
-        if new:
-            state["ping"] = new
-            state["pinged"] = 1
-            _put(key, state)
-    finally:
-        _reping_wait.discard(key)
 
 
 async def ensure(client: discord.Client, key: str, repost: bool = False) -> Optional[discord.Thread]:
