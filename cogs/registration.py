@@ -10,6 +10,7 @@
 4. Решение принимает человек с ролью рецензента. При принятии бот выдаёт роль
    легионера и пишет новичку в личку; при отказе — сообщает причину.
 """
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
@@ -294,6 +295,30 @@ async def drop_forum_link(client: discord.Client, thread=None) -> None:
     _save_threads(data)
 
 
+async def make_pleb(member: discord.Member, delay: float = 0) -> None:
+    """Вошёл (или вернулся) на сервер — снять абсолютно все роли, которые бот может снять, и дать «Плебея»."""
+    if delay:
+        await asyncio.sleep(delay)
+        try:
+            member = await member.guild.fetch_member(member.id)
+        except discord.HTTPException:
+            return
+    guild = member.guild
+    pleb = guild.get_role(config.NEWCOMER_ROLE_ID) if config.NEWCOMER_ROLE_ID else None
+    if config.NEWCOMER_ROLE_ID and pleb is None:
+        log.error("Роль «Плебей» %s не найдена", config.NEWCOMER_ROLE_ID)
+    top = guild.me.top_role
+    old = [r for r in member.roles if not r.is_default() and not r.managed and r < top and r != pleb]
+    try:
+        if old:
+            await member.remove_roles(*old, reason="Вернулся на сервер — заново через Регистратум")
+            log.info("Снял роли у вернувшегося %s: %s", member, ", ".join(r.name for r in old))
+        if pleb is not None and pleb not in member.roles:
+            await member.add_roles(pleb, reason="Новоприбывший")
+    except discord.HTTPException as e:
+        log.error("Роли новичка %s: %s (роль бота должна стоять выше всех званий)", member, e)
+
+
 def remember_greeting(user_id: int, message: discord.Message) -> None:
     data = load_greetings()
     data[str(user_id)] = [message.channel.id, message.id]
@@ -566,15 +591,12 @@ class RegistrationView(discord.ui.View):
 
     @staticmethod
     async def _can_apply(interaction: discord.Interaction, kind: str = "member") -> bool:
-        """Можно сменить роль (союзник → варден и т.д.); нельзя только подать на ту, что уже есть."""
+        """Можно сменить роль (союзник → варден и т.д.). Союзник/варден могут подать и повторно —
+        тогда снимаются все роли и выдаётся союзник/варден заново. В Легион повторно — нельзя."""
         member = interaction.user
         role_ids = {r.id for r in getattr(member, "roles", [])}
-        have = {"member": (config.MEMBER_ROLE_ID, "Вы уже состоите в Легионе. 🦅"),
-                "ally": (config.ALLY_ROLE_ID, "Вы уже союзник Легиона. 🤝"),
-                "warden": (config.WARDEN_ROLE_ID, "Вы уже получили роль варденов. 🛡️")}
-        rid, text = have[kind]
-        if rid and rid in role_ids:
-            await interaction.response.send_message(text, ephemeral=True)
+        if kind == "member" and config.MEMBER_ROLE_ID and config.MEMBER_ROLE_ID in role_ids:
+            await interaction.response.send_message("Вы уже состоите в Легионе. 🦅", ephemeral=True)
             return False
 
         app = load_data().get(str(member.id))
@@ -796,15 +818,8 @@ class Registration(commands.Cog):
         """Плебей + личка со ссылкой + короткое приветствие в Форуме с кнопкой в Регистратум."""
         if member.bot or member.guild.id != config.GUILD_ID:
             return
-        if config.NEWCOMER_ROLE_ID:
-            pleb = member.guild.get_role(config.NEWCOMER_ROLE_ID)
-            if pleb is None:
-                log.error("Роль «Плебей» %s не найдена", config.NEWCOMER_ROLE_ID)
-            else:
-                try:
-                    await member.add_roles(pleb, reason="Новоприбывший")
-                except discord.HTTPException as e:
-                    log.error("Не удалось выдать «Плебея» %s: %s", member, e)
+        await make_pleb(member)
+        asyncio.create_task(make_pleb(member, delay=10))  # вдруг роли вернул другой бот — ещё раз через 10 с
 
         channel = await registratum(self.bot)
         if channel is None:

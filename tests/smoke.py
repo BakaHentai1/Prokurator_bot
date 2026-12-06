@@ -490,13 +490,42 @@ async def t_warden():
     assert any(e[0] == "send" and "Новый варден" in e[2] for e in F.log), F.log
 
 
-@check("Регистрация: смена роли разрешена, своя — нет")
+@check("Регистрация: смена роли разрешена; союзник/варден — и повторно; в Легион повторно — нет")
 async def t_role_change():
     config.ALLY_ROLE_ID = 2
     config.WARDEN_ROLE_ID = 3
+    config.MEMBER_ROLE_ID = 4
     u = types.SimpleNamespace(id=5, roles=[types.SimpleNamespace(id=2)])
-    assert not await RG.RegistrationView._can_apply(inter(u, None), "ally")
+    assert await RG.RegistrationView._can_apply(inter(u, None), "ally")
     assert await RG.RegistrationView._can_apply(inter(u, None), "warden")
+    leg = types.SimpleNamespace(id=6, roles=[types.SimpleNamespace(id=4)])
+    assert not await RG.RegistrationView._can_apply(inter(leg, None), "member")
+
+
+@check("Возвращение на сервер: снимаются все роли, выдаётся Плебей")
+async def t_rejoin():
+    config.NEWCOMER_ROLE_ID = 9
+
+    class R:
+        def __init__(self, i, pos, default=False, managed=False):
+            self.id, self.position, self._d, self.managed, self.name = i, pos, default, managed, f"r{i}"
+        def is_default(self):
+            return self._d
+        def __lt__(self, o):
+            return self.position < o.position
+    everyone, pleb, legion, booster, top = R(0, 0, True), R(9, 1), R(4, 2), R(7, 3, managed=True), R(99, 50)
+    removed, added = [], []
+
+    async def remove_roles(*r, reason=None):
+        removed.extend(r)
+
+    async def add_roles(*r, reason=None):
+        added.extend(r)
+    guild = types.SimpleNamespace(get_role=lambda i: pleb if i == 9 else None, me=types.SimpleNamespace(top_role=top))
+    m = types.SimpleNamespace(guild=guild, roles=[everyone, legion, booster], remove_roles=remove_roles,
+                              add_roles=add_roles)
+    await RG.make_pleb(m)
+    assert removed == [legion] and added == [pleb]
 
 
 # ---------------- прочее ----------------
