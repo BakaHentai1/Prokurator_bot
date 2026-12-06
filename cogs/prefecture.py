@@ -696,11 +696,11 @@ class OrderForm(discord.ui.Modal, title="Новый заказ"):
     def __init__(self, member: Optional[discord.abc.User] = None) -> None:
         super().__init__()
         self.goal = discord.ui.TextInput(label="Цель", max_length=90,
-                                         placeholder="Танковая операция, снабжение завода, рары на самолёты…")
+                                         placeholder="Танковая опка, снабжение завода, рары")
         self.add_item(self.goal)
         self.items = discord.ui.TextInput(
             label="Что нужно", style=discord.TextStyle.paragraph, max_length=1000,
-            placeholder="25 коробок рубашек\n10 коробок 7.62\nили: привезти бматы на базу (скрин в чате)")
+            placeholder="25 коробок рубашек\n10 коробок 7.62\nпривезти бматы на базу (скрин в чате)")
         self.add_item(self.items)
         self.warehouse = None
         options = warehouse_options(member)
