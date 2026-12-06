@@ -21,7 +21,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from cogs.util import connect_db, get_thread, ping_briefly
+from cogs.util import connect_db, get_thread
 from cogs.janitor import edit_cached
 from cogs.consulate import has_any, is_admin, officer_roles
 
@@ -605,11 +605,8 @@ async def create_order_thread(client: discord.Client, o: dict, channel) -> None:
         card = await thread.send(
             content=card_content(o),
             embed=order_embed(o), view=order_view(o),
-            allowed_mentions=discord.AllowedMentions.none())
-        try:  # заказчика — в ветку без пинга
-            await thread.add_user(discord.Object(id=o["author_id"]))
-        except discord.HTTPException:
-            pass
+            # заказчик попадает в ветку упоминанием — без неудаляемого «добавляет … к ветке»
+            allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=o["author_id"])], roles=False))
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"order_card:{o['id']}", str(card.id)))
         db.conn.commit()
     except discord.HTTPException:
@@ -630,9 +627,9 @@ async def order_thread(client: discord.Client, o: dict, taker: discord.abc.User)
     try:
         if thread.archived:
             await thread.edit(archived=False)
-        from cogs.util import add_once
-        await add_once(thread, taker)
-        await thread.send(f"🛠️ {taker.mention} приступил к заказу.", allowed_mentions=discord.AllowedMentions.none())
+        # исполнитель попадает в ветку упоминанием — без неудаляемого «добавляет … к ветке»
+        await thread.send(f"🛠️ {taker.mention} приступил к заказу.",
+                          allowed_mentions=discord.AllowedMentions(users=[taker], roles=False))
     except discord.HTTPException:
         pass
 
@@ -1227,12 +1224,16 @@ def panel_embed() -> discord.Embed:
 PANEL_THREAD_NAME = "🏛️ Панель Префектуры"
 
 async def ping_panel_thread(client: discord.Client, thread: discord.Thread) -> None:
-    """Пинг ролей Префектуры в ветке панели: все, кто видит канал, попадают в ветку (пинг удаляется через минуту)."""
+    """Пинг ролей Префектуры в ветке панели: все с ролями попадают в ветку. Новый пинг заменяет старый."""
     mentions = fabrum_plus_mentions(thread.guild)
     if not mentions:
         return
-    if await ping_briefly(thread, f"🏛️ {mentions} — здесь панель Префектуры: заказы и техника."):
+    from cogs.util import reping
+    row = db.conn.execute("SELECT value FROM meta WHERE key = 'panel_ping'").fetchone()
+    new = await reping(thread, f"🏛️ {mentions} — здесь панель Префектуры: заказы и техника.", row[0] if row else None)
+    if new:
         db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_pinged', '1')")
+        db.conn.execute("INSERT OR REPLACE INTO meta VALUES ('panel_ping', ?)", (str(new),))
         db.conn.commit()
 
 
@@ -1289,6 +1290,7 @@ async def ensure_panel_thread(client: discord.Client, channel: discord.TextChann
 class Prefecture(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._reping_soon = False
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -1319,9 +1321,15 @@ class Prefecture(commands.Cog):
             return
         if has_fabrum_plus(after) and not has_fabrum_plus(before):
             thread = await panel_thread(self.bot)
-            if thread is not None:
-                from cogs.util import add_once
-                await add_once(thread, after)   # уже в ветке — не трогаем (лишнее «добавляет…» не удалить)
+            if thread is not None and not self._reping_soon:
+                from cogs.util import in_thread
+                if not await in_thread(thread, after.id):   # новичок — перепинг ролей вместо «добавляет…»
+                    self._reping_soon = True
+                    try:
+                        await asyncio.sleep(5)
+                        await ping_panel_thread(self.bot, thread)
+                    finally:
+                        self._reping_soon = False
         if not config.FABRUM_ROLE_ID:
             return
         had = any(r.id == config.FABRUM_ROLE_ID for r in before.roles)

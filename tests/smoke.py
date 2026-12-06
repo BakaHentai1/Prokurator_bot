@@ -715,8 +715,14 @@ async def t_legate():
         th.remove_user = lambda u: removed.append(u.id) or asyncio.sleep(0)
         PN._put("consulate", {"thread": th.id, "msg": 1, "pinged": 1, "cleaned": 1})
         cog = PN.Panels(F.client())
+        PN.REPING_DELAY = 0
         await cog.on_member_update(pleb, types.SimpleNamespace(id=8, bot=False, roles=[role(52, "Легат")]))
-        assert ("add_user", th.name, 8) in F.log
+        await asyncio.sleep(0.05)
+        pings = [e for e in F.log if e[0] == "send" and e[1] == th.name and "<@&52>" in e[2]]
+        assert pings and not any(e[0] == "add_user" for e in F.log), F.log[-5:]  # перепинг ролей, не «добавляет…»
+        await cog.on_member_update(pleb, types.SimpleNamespace(id=8, bot=False, roles=[role(52, "Легат")]))
+        await asyncio.sleep(0.05)
+        assert PN._get("consulate")["ping"] and any(e[0] == "del" and e[1] == th.name for e in F.log)  # старый пинг убран
         # сняли роль — убираем не сразу, а через 15 минут, если роль не вернули
         PN.REMOVE_DELAY = 0
         stripped = types.SimpleNamespace(id=7, bot=False, roles=[])
@@ -735,10 +741,11 @@ async def t_legate():
         await cog.on_member_update(legate, types.SimpleNamespace(id=7, bot=False, roles=[], guild=back.guild))
         await asyncio.sleep(0.05)
         assert removed == []
-        # уже в ветке — повторно не добавляем (иначе лишнее «добавляет … к ветке»)
-        n = sum(1 for e in F.log if e[0] == "add_user")
+        # уже в ветке — повторно не пингуем
+        n = len(F.log)
         await cog.on_member_update(pleb, types.SimpleNamespace(id=8, bot=False, roles=[role(52, "Легат")]))
-        assert sum(1 for e in F.log if e[0] == "add_user") == n
+        await asyncio.sleep(0.05)
+        assert not any(e[0] == "send" for e in F.log[n:])
     finally:
         CO.has_any, PR.has_any, CO.is_admin, PR.is_admin = orig
 

@@ -2,7 +2,9 @@
 
 Ветка — приватная, в неё зовут пингом нужные роли (пинг остаётся, иначе ветка пропадает из списка).
 Всё, что публикуют из ветки (голосования, эдикты, представления, поручения), уходит в сам канал.
-Состояние — data/panels.json: {ключ: {"thread", "msg", "pinged", "cleaned"}}.
+Состояние — data/panels.json: {ключ: {"thread", "msg", "pinged", "ping", "cleaned"}}.
+Новых людей в ветку не добавляем по одному (Discord пишет неудаляемое «добавляет … к ветке»),
+а перепинговываем роли: старый пинг удаляется, в ветке всегда один.
 """
 import asyncio
 import json
@@ -153,14 +155,11 @@ async def sync_members(client: discord.Client, key: str) -> tuple[int, int]:
     seen = set(_seen().get(key, []))
     _mark(key, inside)
     added = removed = 0
-    for member in guild.members:
-        if member.id not in inside and member.id not in seen and allowed(key, member):
-            try:
-                await thread.add_user(member)
-                _mark(key, [member.id])
-                added += 1
-            except discord.HTTPException:
-                pass
+    new = [m.id for m in guild.members if m.id not in inside and m.id not in seen and allowed(key, m)]
+    if new:  # новичков не добавляем по одному — один перепинг ролей
+        _mark(key, new)
+        await reping_panel(client, key, delay=0)
+        added = len(new)
     for uid in inside:
         member = guild.get_member(uid)
         if member is not None and not member.bot and not is_admin(member) and not allowed(key, member):
@@ -193,6 +192,35 @@ async def remove_later(client: discord.Client, key: str, member: discord.Member)
 
 def mentions(key: str) -> str:
     return " ".join(f"<@&{i}>" for i in dict.fromkeys(_spec(key)["roles"]) if i)
+
+
+def ping_text(key: str) -> str:
+    return f"🏛️ {mentions(key)} — здесь панель {_spec(key)['title']}."
+
+
+_reping_wait: set[str] = set()
+REPING_DELAY = 5
+
+
+async def reping_panel(client: discord.Client, key: str, delay: Optional[float] = None) -> None:
+    """Добавить новичков — перепинговать роли ветки (через 5 с: несколько смен ролей — один пинг)."""
+    if key in _reping_wait or not mentions(key):
+        return
+    _reping_wait.add(key)
+    try:
+        await asyncio.sleep(REPING_DELAY if delay is None else delay)
+        from cogs.util import get_thread, reping
+        thread = await get_thread(client, _get(key).get("thread"), unarchive=True)
+        if thread is None:
+            return
+        state = _get(key)
+        new = await reping(thread, ping_text(key), state.get("ping"))
+        if new:
+            state["ping"] = new
+            state["pinged"] = 1
+            _put(key, state)
+    finally:
+        _reping_wait.discard(key)
 
 
 async def ensure(client: discord.Client, key: str, repost: bool = False) -> Optional[discord.Thread]:
@@ -271,8 +299,10 @@ async def _ensure(client: discord.Client, key: str, repost: bool) -> Optional[di
                 pass
         _put(key, state)
         if not state.get("pinged") and mentions(key):
-            if await ping_briefly(thread, f"🏛️ {mentions(key)} — здесь панель {spec['title']}."):
+            msg = await ping_briefly(thread, ping_text(key))
+            if msg:
                 state["pinged"] = 1
+                state["ping"] = msg.id
                 _put(key, state)
     except discord.HTTPException as e:
         log.warning("Ветка панели %s: %s", spec["title"], e)
@@ -310,7 +340,7 @@ class Panels(commands.Cog):
         """Выдали или сняли роль — сразу добавить в закрытые ветки панелей или убрать из них."""
         if {r.id for r in before.roles} == {r.id for r in after.roles}:
             return
-        from cogs.util import add_once, get_thread, is_admin
+        from cogs.util import get_thread, in_thread, is_admin
         for key in KEYS:
             was, now = allowed(key, before), allowed(key, after)
             if was == now:
@@ -320,8 +350,9 @@ class Panels(commands.Cog):
                     asyncio.create_task(remove_later(self.bot, key, after))
                 continue
             thread = await get_thread(self.bot, _get(key).get("thread"))
-            if thread is not None and await add_once(thread, after):
+            if thread is not None and not await in_thread(thread, after.id):
                 _mark(key, [after.id])
+                asyncio.create_task(reping_panel(self.bot, key))
 
     @keeper.before_loop
     async def before_keeper(self) -> None:

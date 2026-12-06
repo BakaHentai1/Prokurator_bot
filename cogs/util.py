@@ -41,6 +41,23 @@ async def ping_briefly(where, text: str, seconds: int = 60, roles: bool = True, 
     return msg
 
 
+async def reping(thread, text: str, old_id: Optional[int] = None) -> Optional[int]:
+    """Новый пинг ролей в ветке вместо добавления по одному: упомянутые роли попадают в ветку без
+    системного «добавляет … к ветке» (его нельзя удалить). Старый пинг убирается — в ветке всегда один."""
+    try:
+        msg = await thread.send(text, allowed_mentions=discord.AllowedMentions(roles=True, users=False,
+                                                                               everyone=False))
+    except discord.HTTPException as e:
+        log.warning("Пинг в ветке %s не отправлен: %s", getattr(thread, "name", thread), e)
+        return None
+    if old_id and int(old_id) != msg.id:
+        try:
+            await thread.get_partial_message(int(old_id)).delete()
+        except discord.HTTPException:
+            pass
+    return msg.id
+
+
 async def in_thread(thread, uid: int) -> bool:
     try:
         await thread.fetch_member(uid)

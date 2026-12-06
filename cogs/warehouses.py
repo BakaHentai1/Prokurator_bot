@@ -605,8 +605,9 @@ async def _add_people(thread, wh: dict, mark: str) -> None:
 async def add_command(thread, wh: dict) -> None:
     """Добавить в ветку (без пинга) владельца и нужные звания — ветка появится у них слева.
     Личный склад — командование; офицерский — офицеры; общий — офицеры и Фабрумы. Идёт в фоне."""
-    if wh["category"] != "personal":
-        return  # публичную ветку и так видят все, у кого есть доступ к каналу (🧵 «Ветки»)
+    # Владельца приводит в ветку упоминание в первом сообщении склада, а не add_user:
+    # иначе Discord пишет «добавляет … к ветке», которое нельзя удалить.
+    return
     mark = f"{thread.id}:v2:{wh['category']}"
     if _meta_get(f"wh_joined:{wh['id']}") in (mark, mark + ":busy"):
         return
@@ -697,13 +698,10 @@ async def publish_card(client: discord.Client, wid: int) -> Optional[str]:
             intro += "\n🎖️ Офицерский склад — ветку видят только офицеры."
         elif wh["category"] == "vehicle":  # техника в Префектуре — без пингов, владельца добавляем тихо
             intro = f"🚜 Техника · владелец <@{wh['owner_id']}>"
-            try:
-                await thread.add_user(discord.Object(id=wh["owner_id"]))
-            except discord.HTTPException:
-                pass
+        # владелец попадает в ветку этим упоминанием (без неудаляемого «добавляет … к ветке»)
         msg = await thread.send(content=intro, embed=embed, view=view,
                                 allowed_mentions=discord.AllowedMentions(
-                                    users=wh["category"] != "vehicle", roles=roles_ping))
+                                    users=[discord.Object(id=wh["owner_id"])], roles=roles_ping))
         _meta_set(f"wh_card:{wid}", str(msg.id))
         if personal:
             pass  # личный склад: пингуется только владелец (в первом сообщении), больше никого
