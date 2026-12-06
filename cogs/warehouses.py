@@ -2014,7 +2014,7 @@ def audience_roles(category: str, guild) -> set[int]:
 
 
 async def invite_to_warehouses(client: discord.Client, before: discord.Member, after: discord.Member) -> int:
-    """Выдали роль — лично позвать в ветки складов, которые она открывает (пинг удалится через 15 минут).
+    """Выдали роль — лично позвать в ветки складов, которые она открывает (пинг сразу удаляется).
     Роли заново не перепинговываем: человек держится в ветке за счёт пинга своей роли."""
     from cogs.util import gained, invite
     n = 0

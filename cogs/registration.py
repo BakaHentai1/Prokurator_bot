@@ -852,7 +852,7 @@ class Registration(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        """Стал старшим офицером (выдаёт роли) — лично позвать в Регистратум и Принципию (пинг — на 15 минут)."""
+        """Стал старшим офицером (выдаёт роли) — лично позвать в Регистратум и Принципию (пинг сразу удаляется)."""
         if after.guild.id != config.GUILD_ID or {r.id for r in before.roles} == {r.id for r in after.roles}:
             return
         from cogs.util import gained, invite

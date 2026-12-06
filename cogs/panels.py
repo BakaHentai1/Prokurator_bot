@@ -155,7 +155,7 @@ async def sync_members(client: discord.Client, key: str) -> tuple[int, int]:
     _mark(key, inside)
     added = removed = 0
     new = [m.id for m in guild.members if m.id not in inside and m.id not in seen and allowed(key, m)]
-    if new:  # новичков — одним упоминанием (через 15 минут оно удалится), роли заново не пингуем
+    if new:  # новичков — одним упоминанием (сразу удаляется), роли заново не пингуем
         from cogs.util import ping_users
         _mark(key, new)
         await ping_users(thread, new, f"открыта панель {_spec(key)['title']}")
@@ -318,7 +318,7 @@ class Panels(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        """Выдали роль — личный пинг в ветке панели (удаляется через 15 минут). Сняли — ничего."""
+        """Выдали роль — личный пинг в ветке панели (сразу удаляется). Сняли — ничего."""
         if {r.id for r in before.roles} == {r.id for r in after.roles}:
             return
         from cogs.util import get_thread, in_thread, ping_users
@@ -330,7 +330,7 @@ class Panels(commands.Cog):
                 continue
             thread = await get_thread(self.bot, _get(key).get("thread"))
             if thread is not None and not await in_thread(thread, after.id):
-                _mark(key, [after.id])     # позвать лично; через 15 минут пинг удалится
+                _mark(key, [after.id])     # позвать лично; пинг сразу удаляется
                 await ping_users(thread, [after.id], f"открыта панель {_spec(key)['title']}")
 
     @keeper.before_loop

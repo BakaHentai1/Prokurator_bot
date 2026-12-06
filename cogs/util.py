@@ -1,4 +1,5 @@
 """Общие помощники для модулей Прокуратора (не модуль бота — просто библиотека)."""
+import asyncio
 import logging
 from typing import Optional
 
@@ -86,8 +87,8 @@ async def reping(thread, text: str, old_id: Optional[int] = None) -> Optional[in
     return msg.id
 
 
-async def ping_users(thread, user_ids, text: str = "открыт доступ к этой панели", ttl: int = 15 * 60):
-    """Позвать конкретных людей в ветку упоминанием (без «добавляет … к ветке») и убрать пинг через 15 минут.
+async def ping_users(thread, user_ids, text: str = "открыт доступ к этой панели", ttl: float = 2):
+    """Позвать конкретных людей в ветку упоминанием (без «добавляет … к ветке») и сразу убрать пинг.
     В ветке они остаются за счёт постоянного пинга их ролей."""
     ids = [int(u) for u in dict.fromkeys(user_ids)]
     if not ids:
@@ -100,7 +101,15 @@ async def ping_users(thread, user_ids, text: str = "открыт доступ к
         log.warning("Пинг в ветке %s не отправлен: %s", getattr(thread, "name", thread), e)
         return None
     from cogs.janitor import later
-    later(msg, ttl)
+    later(msg, 60)          # запасной вариант — если бот перезапустится в эти секунды
+
+    async def drop() -> None:
+        await asyncio.sleep(ttl)   # пара секунд — Discord успевает добавить человека в ветку
+        try:
+            await msg.delete()
+        except discord.HTTPException:
+            pass
+    asyncio.get_running_loop().create_task(drop())
     return msg
 
 
@@ -113,7 +122,7 @@ def gained(before, after, role_ids) -> bool:
 
 
 async def invite(thread, member, text: str) -> bool:
-    """Новичок с ролью — позвать лично (пинг удалится через 15 минут); уже в ветке — ничего."""
+    """Новичок с ролью — позвать лично (пинг сразу удаляется); уже в ветке — ничего."""
     if thread is None or await in_thread(thread, member.id):
         return False
     return await ping_users(thread, [member.id], text) is not None

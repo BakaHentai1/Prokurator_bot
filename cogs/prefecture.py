@@ -1322,14 +1322,14 @@ class Prefecture(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        """Новый Фабрум (и выше): личный пинг в ветке панели (на 15 минут) + оповещение в Префектуре."""
+        """Новый Фабрум (и выше): личный пинг в ветке панели (сразу удаляется) + оповещение в Префектуре."""
         if after.guild.id != config.GUILD_ID:
             return
         if has_fabrum_plus(after) and not has_fabrum_plus(before):
             thread = await panel_thread(self.bot)
             if thread is not None:
                 from cogs.util import in_thread, ping_users
-                if not await in_thread(thread, after.id):   # позвать лично; через 15 минут пинг удалится
+                if not await in_thread(thread, after.id):   # позвать лично; пинг сразу удаляется
                     await ping_users(thread, [after.id], "открыта панель Префектуры")
         if not config.FABRUM_ROLE_ID:
             return

@@ -751,7 +751,8 @@ async def t_legate():
         pings = [e for e in F.log if e[0] == "send" and e[1] == th.name]
         assert pings and "<@8>" in pings[-1][2] and "<@&" not in pings[-1][2], pings  # лично, роли не перепинговываем
         assert not any(e[0] == "add_user" for e in F.log)
-        assert any(when - _time.time() > 800 for _, _, when in JN._load()), JN._load()  # уберётся через 15 минут
+        await asyncio.sleep(2.2)
+        assert any(e[0] == "del" and e[1] == th.name for e in F.log)  # личный пинг сразу удалён
         # сняли роль — из ветки не удаляем никогда
         stripped = types.SimpleNamespace(id=7, bot=False, roles=[])
         stripped.guild = types.SimpleNamespace(get_member=lambda uid: stripped)
@@ -1217,7 +1218,7 @@ async def t_treasury():
     assert "u" in TR.wallet_embed(guild.members[1]).title and TR.rich_embed().description
 
 
-@check("Ветки: новичка с ролью зовём лично (пинг на 15 минут) — склады, арена; роли не перепинговываем")
+@check("Ветки: новичка с ролью зовём лично (пинг сразу удаляется) — склады, арена; роли не перепинговываем")
 async def t_invite_all():
     from cogs import util as U
     config.FABRUM_ROLE_ID = 30

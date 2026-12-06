@@ -1558,7 +1558,7 @@ class Colosseum(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        """Стал легионером, союзником или гладиатором — лично позвать в Арену (пинг удалится через 15 минут)."""
+        """Стал легионером, союзником или гладиатором — лично позвать в Арену (пинг сразу удаляется)."""
         if {r.id for r in before.roles} == {r.id for r in after.roles}:
             return
         from cogs.util import gained, invite
