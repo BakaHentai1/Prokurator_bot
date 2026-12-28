@@ -1475,6 +1475,80 @@ async def t_holiday():
         H.PAUSE, H.active, H.STATE_FILE = old
 
 
+@check("Снежки: бросок раз в 5 минут, один ответ на попадание, доска одна, итог один раз и доска убрана")
+async def t_snow():
+    import cogs.snow as S
+
+    class Member:
+        bot = False
+
+        def __init__(s, i, name):
+            s.id, s.display_name = i, name
+
+    class Resp:
+        def __init__(s, out): s.out = out
+        def is_done(s): return False
+        async def send_message(s, text=None, **k): s.out.append((text, k.get("view")))
+        async def edit_message(s, content=None, view=None): s.out.append((content, view))
+
+    a, b, c = Member(1, "Марк_"), Member(2, "Гай"), Member(3, "Луций")
+    people = {1: a, 2: b, 3: c}
+    guild = types.SimpleNamespace(id=1, roles=[], get_member=people.get)
+    F.Base.guild = guild
+    client = F.client(guild)
+    channel, arena = Text("колизей"), None
+    F.chans[channel.id] = channel
+    arena = await channel.create_thread("Арена")
+    C.db.set_meta("channel_id", str(channel.id))
+    C.db.set_meta("arena_thread", str(arena.id))
+    out = []
+
+    def press(user):
+        return types.SimpleNamespace(user=user, guild=guild, client=client, response=Resp(out))
+
+    async def throw_at(user, target):
+        await S.TargetView.pick(view, press(user), types.SimpleNamespace(values=[target]))
+
+    old = S.active, S.C.is_fighter, S.CHANCES, S.EDIT_PAUSE, S.DB_PATH
+    S.db, S.active, S.C.is_fighter = S.DB(TMP / "snow.db"), lambda: True, lambda m: True
+    S.EDIT_PAUSE, S.CHANCES = 0, {"head": 1}
+    view = S.TargetView()
+    try:
+        await S.refresh(client)
+        assert len(arena.msgs) == 1 and "Первый бросок" in arena.msgs[0].embed.description
+        await throw_at(a, a)
+        assert "себя" in out[-1][0] and out[-1][1] is not None
+        await throw_at(a, b)
+        assert "+3 очка" in out[-1][0] and out[-1][1] is None and r"Марк\_" in out[-1][0]
+        await throw_at(a, c)
+        assert "Следующий бросок" in out[-1][0]          # пять минут не прошли
+        panel = S.SnowPanel()
+        await S.SnowPanel.reply_btn(panel, press(b), None)
+        assert "+3 очка" in out[-1][0]
+        for who in (b, a):                               # второй раз и ответ на ответ — нельзя
+            await S.SnowPanel.reply_btn(panel, press(who), None)
+            assert "Отвечать некому" in out[-1][0]
+        await throw_at(b, c)                             # ответ обычный бросок не занимает
+        assert "+3 очка" in out[-1][0]
+        top, targets, _ = S.standings()
+        assert [(t["id"], t["points"]) for t in top] == [(2, 6), (1, 3)] and len(targets) == 3
+        for kind in S.PHRASES:
+            S.CHANCES = {kind: 1}
+            assert "{" not in S.throw(c, a)[1]
+        assert len(arena.msgs) == 1                      # доска правится, новых сообщений нет
+        assert len(S.board_embed(guild).description) < 4096
+        S.active = lambda: False
+        await throw_at(c, a)
+        assert "закончилась" in out[-1][0]
+        F.log.clear()
+        await S.finish(client)
+        await S.finish(client)
+        assert len(channel.msgs) == 1 and "**Гай**, 6 очков" in channel.msgs[0].embed.description
+        assert [x[0] for x in F.log].count("del") == 1
+    finally:
+        S.active, S.C.is_fighter, S.CHANCES, S.EDIT_PAUSE, S.DB_PATH = old
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess
