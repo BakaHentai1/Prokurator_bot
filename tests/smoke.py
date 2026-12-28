@@ -1423,6 +1423,58 @@ async def t_gladiator_lion():
         C.MOVE_TIMEOUT, C.CLASS_TIMEOUT, C.ROUND_PAUSE, C.CROWD_TIME = old
 
 
+@check("Новый год: значки и снежинки ставятся один раз, ручные правки не трогаются, после праздников всё возвращается")
+async def t_holiday():
+    import cogs.holiday as H
+
+    class Ch:
+        def __init__(s, i, name):
+            s.id, s.name, s.edits = i, name, 0
+
+        async def edit(s, name, reason=None):
+            s.name = name
+            s.edits += 1
+            return s
+
+    class Voice(Ch, discord.VoiceChannel):
+        pass
+
+    cat, plain, system = Ch(1, "🏛️ ШТАБ"), Ch(2, "Легион"), Ch(3, "⚙️ Система")
+    text, voice, plus, manual = Ch(4, "📢объявления"), Voice(5, "Трибуна"), Voice(6, "+ Создать"), Ch(7, "форум")
+    everything = {c.id: c for c in (cat, plain, system, text, voice, plus, manual)}
+    guild = types.SimpleNamespace(get_channel=everything.get, by_category=lambda: [
+        (cat, [text, voice, plus]), (plain, [manual]), (system, [])])
+    cog = H.Holiday(None)
+    old = H.PAUSE, H.active, H.STATE_FILE
+    H.PAUSE, H.active, H.STATE_FILE = 0, lambda: True, TMP / "newyear.json"
+    try:
+        await cog.run(guild)
+        await cog.run(guild)
+        assert [c.name for c in everything.values()] == [
+            "🎄 ШТАБ", "❄️ Легион", "🧊 Система", "❅📢объявления", "❅ Трибуна", "+ Создать", "❅форум"]
+        assert text.edits == 1 and plus.edits == 0
+        manual.name = "болталка"                 # переименовали вручную — больше не трогаем
+        late = everything[8] = Ch(8, "новый")    # создан позже — не украшаем
+        await cog.run(guild)
+        assert manual.name == "болталка" and late.name == "новый"
+        H.active = lambda: False
+        await cog.run(guild)
+        await cog.run(guild)
+        assert [c.name for c in everything.values()] == [
+            "🏛️ ШТАБ", "Легион", "⚙️ Система", "📢объявления", "Трибуна", "+ Создать", "болталка", "новый"]
+        # бот остановили посреди работы: канал уже переименован, а в файле ещё нет
+        H.STATE_FILE.unlink()
+        H.active = lambda: True
+        H.save(H.plan(guild))
+        text.name = "❅📢объявления"
+        await cog.run(guild)
+        H.active = lambda: False
+        await cog.run(guild)
+        assert text.name == "📢объявления"
+    finally:
+        H.PAUSE, H.active, H.STATE_FILE = old
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess
