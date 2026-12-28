@@ -1,5 +1,6 @@
 """Прокуратор — секретарь Легиона. Точка запуска."""
 import logging
+import sys
 
 import discord
 from discord.ext import commands
@@ -52,9 +53,25 @@ class Prokurator(commands.Bot):
         log.info("Прокуратор на посту как %s (id %s)", self.user, self.user.id)
 
 
+def single_instance():
+    """Второй Прокуратор не запускается (иначе двойные сообщения и кнопки). Код выхода 3."""
+    try:
+        import fcntl
+    except ImportError:   # Windows
+        return None
+    lock = open(config.DATA_DIR / "bot.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("⛔ Прокуратор уже запущен. Второй не запускаю.")
+        sys.exit(3)
+    return lock
+
+
 def main() -> None:
     config.check()
     config.DATA_DIR.mkdir(exist_ok=True)
+    _lock = single_instance()   # держим открытым, пока бот работает
     try:
         Prokurator().run(config.TOKEN, log_handler=None)
     except discord.PrivilegedIntentsRequired:
