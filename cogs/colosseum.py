@@ -169,7 +169,7 @@ ARENA_NAME = "🏟️ Арена Колизея"
 
 
 async def arena_thread(client: discord.Client, repost: bool = False) -> Optional[discord.abc.Messageable]:
-    """Ветка «🏟️ Арена Колизея»: панель (дуэль, лев, своя игра, меню с рейтингами). Таблиц в ветке нет: Павел
+    """Ветка «🏟️ Арена Колизея»: панель (дуэль, лев, своя игра, меню с рейтингами, последние 5 боёв). Таблиц в ветке нет: Павел
     просил не засорять её (2026-12-29). Сам канал Колизея остаётся чатом для мемов и видео."""
     from cogs.janitor import edit_cached
     channel = colosseum_channel(client)
@@ -942,6 +942,7 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                 except discord.HTTPException:
                     pass
         asyncio.create_task(close_thread(thread, 60 if view else 20))
+        await arena_thread(client)   # новый бой — в «Последние бои» на панели
         return winner
     finally:
         busy.difference_update(ids)
@@ -1639,14 +1640,30 @@ class ColosseumPanel(discord.ui.View):
             await interaction.response.send_modal(certamen.QuestionModal())
 
 
+def last_fights(n: int = 5) -> str:
+    """Последние бои для панели: дуэли, турнирные бои и лев (без «Своей игры»). Время Discord считает сам."""
+    lines = []
+    for r in [r for r in load_log() if r.get("kind") in (None, "duel", "tour", "lion")][:-n - 1:-1]:
+        a, b = discord.utils.escape_markdown(r["a"]), discord.utils.escape_markdown(r["b"])
+        if r.get("winner") == "b":
+            a, b = b, a
+        res = f"**{a}** побеждает {b}" if r.get("winner") else f"{a} и {b}: ничья"
+        lines.append(f"{res.replace('побеждает Лев', 'побеждает льва') if r.get('kind') == 'lion' else res} · <t:{r['ts']}:R>")
+    return "\n".join(lines)
+
+
 def panel_embed() -> discord.Embed:
-    return discord.Embed(
+    e = discord.Embed(
         title="🏟️ КОЛИЗЕЙ",
         description="**Дуэль.** Вызови любого и сразись один на один.\n"
                     "**Бой со львом.** Победишь зверя, получишь роль «Гладиатор».\n"
                     "**Своя игра.** 10 вопросов о Древнем Риме, соло или с друзьями.",
         color=discord.Color.dark_red(),
     )
+    fights = last_fights()
+    if fights:   # всегда на виду (Павел, 2026-12-30); новый бой — панель правится на месте
+        e.add_field(name="Последние бои", value=fights[:1024], inline=False)
+    return e
 
 
 class Colosseum(commands.Cog):

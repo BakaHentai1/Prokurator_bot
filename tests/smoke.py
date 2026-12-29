@@ -1675,6 +1675,19 @@ async def t_names():
         d = C.top_embed().description
         assert "<@" not in d and "[[=Л=] Марк](https://discord.com/users/11)" in d and "Гай" in d and "Гость" in d
         assert asked == [13]
+        old_log = C.load_log
+        fight = lambda i, w, k="duel": {"ts": i, "kind": k, "a": f"А_{i}", "b": "Лев" if k == "lion" else f"Б{i}", "winner": w}
+        C.load_log = lambda: [fight(1, "a"), fight(2, "a"), fight(3, "b"), fight(4, None), fight(5, "a", "lion"),
+                              fight(6, "b", "lion"), {"ts": 7, "kind": "certamen", "sid": 1}]
+        try:
+            assert C.last_fights().split("\n") == [
+                r"**Лев** побеждает А\_6 · <t:6:R>", r"**А\_5** побеждает льва · <t:5:R>", r"А\_4 и Б4: ничья · <t:4:R>",
+                r"**Б3** побеждает А\_3 · <t:3:R>", r"**А\_2** побеждает Б2 · <t:2:R>"], C.last_fights()
+            assert C.panel_embed().fields[0].name == "Последние бои"
+            C.load_log = lambda: []
+            assert not C.panel_embed().fields
+        finally:
+            C.load_log = old_log
         panel = C.ColosseumPanel()
         assert panel.menu.options[0].label == "Рейтинги" and "Рейтинги" not in [getattr(c, "label", None) for c in panel.children]
         # «Рейтинги»: скрытое окно, страницы переключаются в нём же
