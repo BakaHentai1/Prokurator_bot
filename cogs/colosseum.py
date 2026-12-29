@@ -10,7 +10,7 @@
 Ставки на бои и призы турниров в денариях — cogs/treasury.py (пока выключено: модуль не загружается).
 Союзников тоже можно вызывать (Колизей им открыт). Роль «Гладиатор» — только за победу над львом.
 Турниры объявляют Сенаторы и Принцепс: быстрый (сетка) или долгий (cogs/league.py — по победам за несколько дней).
-Под рейтингами в Арене — таблица 10 последних боёв (data/arena_log.json).
+Рейтинги и таблица 10 последних боёв (data/arena_log.json) — скрытым ответом по кнопке «Рейтинги» на панели.
 
 Титулы по победам: Тирон → Гладиатор → Ветеран арены → Примус палус → Легенда Колизея.
 Турниры: объявляют Принцепс, Консулы, Сенат; победитель получает роль «Чемпион Арены».
@@ -169,8 +169,8 @@ ARENA_NAME = "🏟️ Арена Колизея"
 
 
 async def arena_thread(client: discord.Client, repost: bool = False) -> Optional[discord.abc.Messageable]:
-    """Ветка «🏟️ Арена Колизея»: сверху панель (дуэль и меню), под ней — топ-10 бойцов,
-    под ним — рейтинг знатоков и таблица последних боёв. Сам канал Колизея остаётся чатом для мемов и видео."""
+    """Ветка «🏟️ Арена Колизея»: панель (дуэль, меню, кнопка «Рейтинги»). Таблиц в ветке нет: Павел
+    просил не засорять её (2026-12-29). Сам канал Колизея остаётся чатом для мемов и видео."""
     from cogs.janitor import edit_cached
     channel = colosseum_channel(client)
     if channel is None:
@@ -182,10 +182,8 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
                                                  type=discord.ChannelType.public_thread, reason="Арена Колизея")
             db.set_meta("arena_thread", str(thread.id))
             db.set_meta("arena_panel", "")
-            db.set_meta("arena_top", "")
             await ping_arena(client, thread)   # сначала пинг ролей, под ним панель и таблицы
-        for key, make in (("arena_panel", lambda: {"embed": panel_embed(), "view": ColosseumPanel()}),
-                          ("arena_top", lambda: {"embeds": top_embeds()})):
+        for key, make in (("arena_panel", lambda: {"embed": panel_embed(), "view": ColosseumPanel()}),):
             mid = db.meta(key)
             if mid and repost:
                 try:
@@ -211,6 +209,7 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
         if db.meta("arena_ping_v2") is None:  # пинг остаётся — ветка видна у легионеров, союзников, гладиаторов
             await ping_arena(client, thread)
         await panel_picture(thread)
+        await drop_tables(thread)
     except discord.HTTPException as e:
         log.warning("Ветка арены: %s", e)
         return thread or channel
@@ -260,21 +259,21 @@ async def arena_out(client: discord.Client) -> Optional[discord.abc.Messageable]
     return await arena_thread(client) or colosseum_channel(client)
 
 
-async def update_top(client: discord.Client) -> None:
-    from cogs.janitor import edit_cached
-    thread = await get_thread(client, db.meta("arena_thread"))
+async def drop_tables(thread) -> None:
+    """Прежнее сообщение с рейтингами под панелью — убрать (данные в базе, показывает кнопка «Рейтинги»)."""
     mid = db.meta("arena_top")
-    if thread is None or not mid:
+    if not mid:
         return
     try:
-        await edit_cached(thread.get_partial_message(int(mid)), embeds=top_embeds())
-    except discord.HTTPException as e:
-        log.warning("Топ бойцов не обновился: %s", e)
+        await thread.get_partial_message(int(mid)).delete()
+    except discord.NotFound:
+        pass
+    db.set_meta("arena_top", "")
 
 
 async def post_fame(client: discord.Client, embed: discord.Embed, view: Optional[discord.ui.View] = None,
                     picture: str = "champion") -> None:
-    """Карточка в ветку Арены (сейчас — только чемпион турнира); рейтинг под панелью обновляется."""
+    """Карточка в ветку Арены (сейчас — только чемпион турнира)."""
     where = await arena_out(client)
     if where is None:
         return
@@ -284,7 +283,6 @@ async def post_fame(client: discord.Client, embed: discord.Embed, view: Optional
         await where.send(embed=embed, allowed_mentions=discord.AllowedMentions.none(), **kw)
     except discord.HTTPException as e:
         log.warning("Итог боя в арену: %s", e)
-    await update_top(client)
 
 
 def is_legion(member: discord.abc.User) -> bool:
@@ -943,7 +941,6 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                     track(tournament_id, await tch.send(text, allowed_mentions=discord.AllowedMentions.none()))
                 except discord.HTTPException:
                     pass
-        await update_top(client)   # рейтинг и таблица боёв под панелью Арены
         asyncio.create_task(close_thread(thread, 60 if view else 20))
         return winner
     finally:
@@ -1046,36 +1043,119 @@ class ChallengeView(discord.ui.View):
 
 # ================= АРЕНА =================
 
-def top_embed() -> discord.Embed:
-    """Рейтинг под панелью арены: топ-10 по победам (обновляется после каждого боя)."""
-    rows = db.q("SELECT winner_id AS u, COUNT(*) AS w FROM duels WHERE result = 'win' "
-                "GROUP BY winner_id ORDER BY w DESC LIMIT 10")
+def link(m) -> str:
+    """Ник-ссылка на профиль. Квадратные скобки в нике ломают ссылку только непарные — их заменяем похожими."""
+    nick = " ".join(m.display_name.split()).replace("://", ":/ /") or m.name
+    if nick.count("[") != nick.count("]") or "[[" in nick or nick.find("]") < nick.find("["):
+        nick = nick.replace("[", "［").replace("]", "］")
+    return f"[{discord.utils.escape_markdown(nick)}](https://discord.com/users/{m.id})"
+
+
+names: dict[int, str] = {}   # кто как подписан в рейтингах
+
+
+def who(uid) -> str:
+    return names.get(int(uid)) or f"<@{uid}>"
+
+
+async def learn_names(client: discord.Client, ids=None) -> None:
+    """Имена для рейтингов. Тег <@id> у ушедших с сервера (и у не загруженных телефоном) виден цифрами, поэтому
+    пишем ник ссылкой, а ушедшим — последний известный ник; не знаем — спрашиваем у Discord один раз."""
+    if ids is None:
+        ids = [r["u"] for r in db.q(TOP_SQL)] + ([int(db.meta("champion"))] if db.meta("champion") else [])
+        try:
+            from cogs import certamen
+            if certamen.db is not None:
+                ids += [r["user_id"] for r in certamen.standings()[:10]]
+        except Exception as e:
+            log.warning("Имена знатоков: %s", e)
+    guild = client.get_guild(config.GUILD_ID) if hasattr(client, "get_guild") else None
+    if guild is None:
+        return
+    for uid in dict.fromkeys(ids):
+        m = guild.get_member(uid)
+        key = f"name:{uid}"
+        if isinstance(getattr(m, "display_name", None), str):
+            names[uid] = link(m)
+            if db.meta(key) != m.display_name:
+                db.set_meta(key, m.display_name)
+            continue
+        if db.meta(key) is None and hasattr(client, "fetch_user"):
+            try:
+                db.set_meta(key, (await client.fetch_user(uid)).display_name)
+            except discord.NotFound:
+                db.set_meta(key, "Ушедший боец")
+            except discord.HTTPException as e:
+                log.warning("Имя %s: %s", uid, e)
+        if db.meta(key):
+            names[uid] = discord.utils.escape_markdown(db.meta(key))
+
+
+TOP_SQL = ("SELECT winner_id AS u, COUNT(*) AS w FROM duels WHERE result = 'win' "
+           "GROUP BY winner_id ORDER BY w DESC LIMIT 10")
+
+
+def top_embed(viewer: Optional[discord.abc.User] = None) -> discord.Embed:
+    """Рейтинг бойцов: топ-10 по победам."""
     medals = ["🥇", "🥈", "🥉"]
-    lines = []
-    for i, r in enumerate(rows):
+    lines, titles = [], []
+    for i, r in enumerate(db.q(TOP_SQL)):
         wins, losses, _ = db.record(r["u"])
         mark = medals[i] if i < 3 else f"**{i + 1}.**"
-        lines.append(f"{mark} <@{r['u']}> — **{wins}** побед / {losses} пораж. {title_for(wins) or ''}".rstrip())
+        title = title_for(wins) or ""
+        if title and title not in titles:
+            titles.append(title)
+        # от титула в строке только значок, расшифровка внизу: с названием строка на телефоне не помещалась
+        lines.append(f"{mark} {who(r['u'])} — **{wins}** поб. / {losses} пор. {title.split(' ')[0]}".rstrip())
     e = discord.Embed(title="🏆 Рейтинг бойцов — топ 10", color=discord.Color.gold(),
                       description="\n".join(lines) or "Арена пока пуста — брось первый вызов!")
     champ = db.meta("champion")
     if champ:
-        e.add_field(name="👑 Чемпион Арены", value=f"<@{champ}>", inline=False)
-    e.set_footer(text="Обновляется после каждого боя")
+        e.add_field(name="👑 Чемпион Арены", value=who(champ), inline=False)
+    if viewer is not None:
+        w, l, dr = db.record(viewer.id)
+        e.add_field(name="Ты", value=f"{w} поб. · {l} пор. · {dr} ничьих · {title_for(w) or 'ещё без титула'}", inline=False)
+    if titles:
+        e.set_footer(text=f"Титулы: {', '.join(titles)}")
     return e
 
 
-def top_embeds() -> list[discord.Embed]:
-    """Под панелью арены: рейтинг бойцов, под ним — рейтинг знатоков (своя игра) и таблица последних боёв."""
-    embeds = [top_embed()]
-    try:
+RATINGS_TTL = 120   # секунд висит скрытое окно рейтингов после последнего нажатия
+
+
+def rating_page(page: str, viewer: discord.abc.User) -> discord.Embed:
+    if page == "scholars":
         from cogs import certamen
-        if certamen.db is not None:
-            embeds.append(certamen.rating_embed())
-    except Exception as e:
-        log.warning("Рейтинг знатоков: %s", e)
-    embeds.append(matches_embed())
-    return embeds
+        return certamen.rating_embed(viewer)
+    return matches_embed() if page == "matches" else top_embed(viewer)
+
+
+class RatingsView(discord.ui.View):
+    """Скрытое окно «Рейтинги»: бойцы, знатоки, последние бои. Открытая страница — неактивная кнопка."""
+
+    def __init__(self, page: str = "fighters") -> None:
+        super().__init__(timeout=600)
+        for key, label, emoji in (("fighters", "Бойцы", "⚔️"), ("scholars", "Знатоки", "🧠"), ("matches", "Последние бои", "📜")):
+            btn = discord.ui.Button(label=label, emoji=emoji, style=discord.ButtonStyle.secondary, disabled=key == page)
+            btn.callback = self._make(key)
+            self.add_item(btn)
+
+    def _make(self, page: str):
+        async def cb(interaction: discord.Interaction) -> None:
+            from cogs.janitor import forget_later
+            await interaction.response.edit_message(embed=rating_page(page, interaction.user), view=RatingsView(page))
+            forget_later(interaction, ttl=RATINGS_TTL, message_id=interaction.message.id)
+        return cb
+
+
+async def show_ratings(interaction: discord.Interaction) -> None:
+    from cogs.janitor import track as keep
+    await interaction.response.defer(ephemeral=True, thinking=True)   # имена ушедших спрашиваем у Discord
+    await learn_names(interaction.client)
+    msg = await interaction.followup.send(embed=rating_page("fighters", interaction.user), view=RatingsView(),
+                                          ephemeral=True, wait=True, allowed_mentions=discord.AllowedMentions.none())
+    if msg is not None:
+        keep(interaction, msg.id, ttl=RATINGS_TTL)
 
 
 def arena_embed(viewer: discord.abc.User) -> discord.Embed:
@@ -1506,7 +1586,7 @@ class ColosseumPanel(discord.ui.View):
             return
         await say(interaction, "⚔️ Кого вызываешь?", view=ChallengeView())
 
-    @discord.ui.button(label="Лев", emoji="🦁", style=discord.ButtonStyle.secondary, custom_id="col:lion")
+    @discord.ui.button(label="Бой со львом", style=discord.ButtonStyle.secondary, custom_id="col:lion")
     async def lion(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await fight_lion(interaction)
 
@@ -1522,10 +1602,11 @@ class ColosseumPanel(discord.ui.View):
         await say(interaction, err or f"🏛️ Игра открыта: {thread.mention} — первый вопрос через "
                                       f"{certamen.START_DELAY} с.")
 
+    @discord.ui.button(label="Рейтинги", emoji="🏆", style=discord.ButtonStyle.secondary, custom_id="col:ratings")
+    async def ratings(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await show_ratings(interaction)
+
     @discord.ui.select(placeholder="🏟️ Колизей…", custom_id="col:menu", options=[
-        discord.SelectOption(label="Арена — лучшие бойцы", value="arena", emoji="🏆"),
-        discord.SelectOption(label="Последние бои и игры", value="matches", emoji="📜"),
-        discord.SelectOption(label="Рейтинг знатоков", value="scholars", emoji="🧠"),
         discord.SelectOption(label="Богачи и мой кошелёк", value="rich", emoji="💰"),
         discord.SelectOption(label="Объявить турнир (Сенат, Принцепс)", value="tournament", emoji="🦁"),
         discord.SelectOption(label="Добавить вопрос (командование)", value="addq", emoji="➕"),
@@ -1560,10 +1641,9 @@ class ColosseumPanel(discord.ui.View):
 def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏟️ КОЛИЗЕЙ",
-        description="⚔️ Дуэль — бой в закрытой ветке: класс гладиатора, ярость и 💥 добивание, "
-                    "итог — в таблице «Последние бои и игры» ниже, реванш — кнопкой в ветке боя.\n🦁 Лев — тренировка со зверем, на рейтинг не влияет.\n"
-                    "🏛️ Своя игра — 10 вопросов о Риме в отдельной ветке. 🦁 Турниры — в меню.\n"
-                    "Под панелью — рейтинги бойцов и знатоков.",
+        description="**Дуэль.** Вызови любого и сразись один на один.\n"
+                    "**Бой со львом.** Победишь зверя, получишь роль «Гладиатор».\n"
+                    "**Своя игра.** 10 вопросов о Древнем Риме, кто быстрее ответит.",
         color=discord.Color.dark_red(),
     )
 

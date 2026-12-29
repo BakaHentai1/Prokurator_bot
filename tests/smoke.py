@@ -563,10 +563,15 @@ async def t_hall():
     C.db.set_meta("channel_id", str(col.id))
     cl = F.client()
     await C.arena_out(cl)
-    await C.update_top(cl)
     assert any(e[0] == "create_thread" and "Арена Колизея" in e[2] for e in F.log), F.log
     thread = await C.arena_thread(cl)
-    assert thread is not None and C.db.meta("arena_panel") and C.db.meta("arena_top")
+    assert thread is not None and C.db.meta("arena_panel") and not C.db.meta("arena_top")
+    assert len(thread.msgs) == 2 if C.db.meta("arena_ping") else len(thread.msgs) == 1   # только панель, таблиц нет
+    C.db.set_meta("arena_top", "77")                 # таблицы прежней версии убираются один раз
+    F.log.clear()
+    await C.arena_thread(cl)
+    await C.arena_thread(cl)
+    assert [e[0] for e in F.log].count("del") == 1
     assert "топ 10" in C.top_embed().title
 
 
@@ -972,7 +977,7 @@ async def t_cert_game():
         assert any(e[0] == "send" and "итоги" in e[2] for e in F.log)
         assert C.load_log()[-1]["kind"] == "certamen" and "Своя игра №" in C.matches_embed().description
         assert not any(e[0] == "send" and "Своя игра №" in e[2] and "итоги" in e[2] for e in F.log)  # без карточки
-        assert "ЗНАТОКОВ" in C.top_embeds()[1].title
+        assert "ЗНАТОКОВ" in C.rating_page("scholars", types.SimpleNamespace(id=1)).title
         _, err3 = await CE.start_game(cl, types.SimpleNamespace(id=5))
         assert err3 and "Следующая игра" in err3
         assert CE.db.q("SELECT COUNT(*) AS n FROM questions WHERE uses = 1")[0]["n"] == 10
@@ -1124,7 +1129,7 @@ async def t_duel_flow():
         assert len(logged) == 2 and logged[0]["kind"] == "lion" and logged[1]["kind"] == "duel"
         me = C.matches_embed()
         assert me.description.count("\n") == 1 and "Лев" in me.description and "Марк" in me.description
-        assert "📜" in C.top_embeds()[-1].title
+        assert "📜" in C.rating_page("matches", None).title
         # карточка раунда: кто что сделал и сколько нанёс
         d.moves = {11: "strike"}
         pend = d.card(3)
@@ -1576,6 +1581,50 @@ async def t_pictures():
     guild = types.SimpleNamespace(me=object())
     closed = types.SimpleNamespace(guild=guild, permissions_for=lambda m: types.SimpleNamespace(attach_files=False))
     assert PIC.pic("quiz", closed) == {}
+
+
+@check("Рейтинги: ники вместо цифр, у ушедших — последний известный ник, Discord спрашиваем один раз")
+async def t_names():
+    asked = []
+
+    async def fetch_user(uid):
+        asked.append(uid)
+        return types.SimpleNamespace(display_name="Гость")
+
+    for a, b in ((11, 12), (11, 12), (12, 11), (13, 11)):
+        C.db.x("INSERT INTO duels (a_id, b_id, winner_id, result, ts) VALUES (?, ?, ?, 'win', 1)", (a, b, a))
+    here = {11: types.SimpleNamespace(id=11, name="m", display_name="[=Л=] Марк"),
+            12: types.SimpleNamespace(id=12, name="g", display_name="]Гай[")}
+    client = F.client(types.SimpleNamespace(id=1, get_member=here.get))
+    client.fetch_user = fetch_user
+    C.names.clear()
+    try:
+        await C.learn_names(client)
+        del here[12]                       # ушёл с сервера
+        await C.learn_names(client)
+        d = C.top_embed().description
+        assert "<@" not in d and "[[=Л=] Марк](https://discord.com/users/11)" in d and "Гай" in d and "Гость" in d
+        assert asked == [13]
+        # кнопка «Рейтинги»: скрытое окно, страницы переключаются в нём же
+        sent = []
+
+        class Resp:
+            async def defer(s, **k): sent.append(("defer", k["ephemeral"]))
+            async def edit_message(s, **k): sent.append(("edit", k))
+
+        class Follow:
+            async def send(s, **k): sent.append(("send", k)); return types.SimpleNamespace(id=5)
+        i = types.SimpleNamespace(user=here[11], client=client, response=Resp(), followup=Follow(), token="t" * 20,
+                                  application_id=1, message=types.SimpleNamespace(id=5))
+        i.user.guild_permissions = None
+        await C.show_ratings(i)
+        assert sent[0] == ("defer", True) and sent[1][1]["ephemeral"] and "бойцов" in sent[1][1]["embed"].title
+        assert "2 поб." in sent[1][1]["embed"].fields[-1].value
+        for btn, title in zip(C.RatingsView().children, ("бойцов", "ЗНАТОКОВ", "Последние бои")):
+            await btn.callback(i)
+            assert title in sent[-1][1]["embed"].title and sum(b.disabled for b in sent[-1][1]["view"].children) == 1
+    finally:
+        C.names.clear()
 
 
 @check("Все модули загружаются в бота")

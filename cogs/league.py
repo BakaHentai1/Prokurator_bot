@@ -58,16 +58,17 @@ def standings(lg: dict) -> list[tuple[int, dict]]:
 
 
 def table_embed(lg: dict) -> discord.Embed:
+    from cogs.colosseum import who
     lines = []
     for i, (uid, r) in enumerate(standings(lg)[:25]):
         mark = MEDALS[i] if i < 3 else f"**{i + 1}.**"
         draws = f" · 🤝 {r['d']}" if r["d"] else ""
-        lines.append(f"{mark} <@{uid}> — **{r['w']}** поб. · {r['l']} пор.{draws}")
+        lines.append(f"{mark} {who(uid)} — **{r['w']}** поб. · {r['l']} пор.{draws}")
     done = lg["status"] != "active"
     e = discord.Embed(title=f"🏆 {lg['name']} — таблица", color=GOLD,
                       description="\n".join(lines) or "Боёв ещё не было — выходите на арену!")
     if done and lg.get("winner"):
-        e.add_field(name="👑 Победитель", value=f"<@{lg['winner']}> — **Чемпион Арены**", inline=False)
+        e.add_field(name="👑 Победитель", value=f"{who(lg['winner'])} — **Чемпион Арены**", inline=False)
     e.set_footer(text="Турнир окончен" if done else "Таблица обновляется после каждого боя")
     return e
 
@@ -87,7 +88,9 @@ async def refresh(client: discord.Client, lg: dict) -> None:
     thread = await get_thread(client, lg.get("thread"), unarchive=lg["status"] == "active")
     if thread is None or not lg.get("msg"):
         return
+    from cogs.colosseum import learn_names
     from cogs.janitor import edit_cached
+    await learn_names(client, [uid for uid, _ in standings(lg)[:25]])
     try:
         await edit_cached(thread.get_partial_message(lg["msg"]), embeds=[info_embed(lg), table_embed(lg)])
     except discord.HTTPException as e:
@@ -195,7 +198,6 @@ async def finish(client: discord.Client, lg: dict) -> None:
     C.add_log({"ts": int(time.time()), "kind": "league", "name": lg["name"],
                "winner": name if lg["winner"] else None,
                "wins": table[0][1]["w"] if lg["winner"] else 0, "players": len(table)})
-    await C.update_top(client)
 
 
 # ================= ОБЪЯВЛЕНИЕ =================

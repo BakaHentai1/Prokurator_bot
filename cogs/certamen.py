@@ -6,7 +6,7 @@
 нажатие игрока, передумать нельзя. Первый верный — 3 очка, остальные верные — 1. Порядок — по времени
 нажатия в Discord, при равенстве — по id нажатия. Поздние нажатия не принимаются.
 
-Итог: таблица в ветке, победитель — в «Арене Колизея», «Рейтинг знатоков» под рейтингом бойцов
+Итог: таблица в ветке, победитель — в «Арене Колизея», «Рейтинг знатоков» — кнопка «Рейтинги»
 (копится: очки, при равенстве — победы). Ветка закрывается через минуту.
 После перезапуска бота незаконченная игра продолжается с того вопроса, на котором прервалась.
 
@@ -270,12 +270,13 @@ def standings() -> list[dict]:
 
 
 def rating_embed(viewer: Optional[discord.abc.User] = None) -> discord.Embed:
+    from cogs.colosseum import who
     table = standings()
     lines = []
     for i, r in enumerate(table[:10]):
         mark = MEDALS[i] if i < 3 else f"**{i + 1}.**"
         wins = f" · 🏆 {r['wins']}" if r["wins"] else ""
-        lines.append(f"{mark} <@{r['user_id']}> — **{r['points']}** очк.{wins}")
+        lines.append(f"{mark} {who(r['user_id'])} — **{r['points']}** очк.{wins}")
     e = discord.Embed(title="🧠 РЕЙТИНГ ЗНАТОКОВ — топ 10", color=BRONZE,
                       description="\n".join(lines) or "Мудрецы ещё не состязались — начните «🏛️ Своя игра» в меню.")
     if viewer is not None:
@@ -550,7 +551,7 @@ async def publish(client: discord.Client, s: dict, rows: list[dict], winner: Opt
                 await ch.get_partial_message(s["announce_id"]).delete()
             except discord.HTTPException:
                 pass
-    try:  # итог — строкой в общей таблице «Последние бои и игры» под панелью Арены (без карточек)
+    try:  # итог — строкой в общей таблице «Последние бои и игры» (без карточек)
         if rows:
             name = "—"
             if winner:
@@ -560,7 +561,6 @@ async def publish(client: discord.Client, s: dict, rows: list[dict], winner: Opt
             colosseum.add_log({"ts": int(time.time()), "kind": "certamen", "sid": s["id"],
                                "winner": name if winner else None, "points": winner["points"] if winner else 0,
                                "players": len(rows), "questions": s["q_done"]})
-        await colosseum.update_top(client)
     except Exception as e:  # арена — не главное, итоги уже в ветке
         log.warning("Итоги своей игры в таблицу: %s", e)
     if thread is not None:
@@ -894,8 +894,6 @@ class Certamen(commands.GroupCog, group_name="своя_игра",
         await interaction.response.send_message(
             f"✅ {участник.mention}: {число:+d} очк." + (f" — {причина}" if причина else ""), ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
-        from cogs import colosseum
-        await colosseum.update_top(self.bot)
 
     @app_commands.command(name="вопросы", description="Банк вопросов")
     @app_commands.describe(тема="Только эта тема", страница="Номер страницы")

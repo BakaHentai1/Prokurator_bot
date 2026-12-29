@@ -82,6 +82,12 @@ def forget_later(interaction: discord.Interaction, message: str | int = "@origin
         pass
 
 
+def track(interaction: discord.Interaction, message_id: int, ttl: int = 0) -> None:
+    """Скрытое сообщение, посланное через followup: нажатия в нём продлевают срок, как у обычного ответа."""
+    _eph.pop(f"{interaction.token[-12:]}|{message_id}", None)
+    forget_later(interaction, message=message_id, ttl=ttl, message_id=message_id)
+
+
 _orig_send = discord.InteractionResponse.send_message
 _orig_edit = discord.InteractionResponse.edit_message
 _orig_defer = discord.InteractionResponse.defer
