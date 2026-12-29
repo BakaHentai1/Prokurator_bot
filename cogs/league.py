@@ -17,6 +17,7 @@ import discord
 
 import config
 from cogs.consulate import has_any
+from cogs.pictures import pic
 from cogs.util import get_thread
 
 log = logging.getLogger("league")
@@ -117,7 +118,7 @@ async def create(client: discord.Client, name: str, days: int, author_id: int) -
     ids = [i for i in dict.fromkeys([config.MEMBER_ROLE_ID, config.ALLY_ROLE_ID, glad.id if glad else 0]) if i]
     if ids:
         await ping_briefly(thread, "🏆 " + " ".join(f"<@&{i}>" for i in ids) + f" — турнир «{name}» начался!")
-    msg = await thread.send(embeds=[info_embed(lg), table_embed(lg)])
+    msg = await thread.send(embeds=[info_embed(lg), table_embed(lg)], **pic("tournament", thread))
     lg["msg"] = msg.id
     try:
         await msg.pin(reason="Таблица турнира")

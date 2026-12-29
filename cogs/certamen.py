@@ -32,6 +32,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
+from cogs.pictures import framed
 from cogs.util import connect_db, get_thread, SqlMixin
 from cogs.certamen_questions import BANK, CATEGORIES
 
@@ -538,7 +539,8 @@ async def publish(client: discord.Client, s: dict, rows: list[dict], winner: Opt
     thread = await get_thread(client, s["thread_id"])
     if thread is not None:
         try:
-            await thread.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            art = framed("champion", thread, embed) if winner else {}
+            await thread.send(embed=embed, **art, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             thread = None
     if s["announce_ch"] and s["announce_id"]:     # анонс «игра началась» больше не нужен
@@ -626,7 +628,8 @@ async def start_game(client: discord.Client, user: discord.abc.User, privileged:
                                                  type=discord.ChannelType.public_thread,
                                                  auto_archive_duration=60, reason="Своя игра")
             db.x("UPDATE sessions SET thread_id = ? WHERE id = ?", (thread.id, sid))
-            await thread.send(embed=rules_embed(sid, user.id, now + START_DELAY),
+            rules = rules_embed(sid, user.id, now + START_DELAY)
+            await thread.send(embed=rules, **framed("quiz", thread, rules),
                               allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException as e:
             db.x("UPDATE sessions SET status = 'aborted', note = ?, ended_at = ? WHERE id = ?",

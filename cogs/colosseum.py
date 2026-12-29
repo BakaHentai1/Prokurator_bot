@@ -34,6 +34,7 @@ import config
 from cogs.util import connect_db, get_thread, SqlMixin
 from cogs import gladiators as G
 from cogs import treasury as T
+from cogs.pictures import framed, pic
 from cogs.consulate import can_create, has_any, is_admin, legion_roles
 
 log = logging.getLogger("colosseum")
@@ -198,15 +199,18 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
                     continue
                 except discord.NotFound:
                     pass
-            msg = await thread.send(**make(), allowed_mentions=discord.AllowedMentions.none())
+            art = pic("arena", thread) if key == "arena_panel" else {}
+            msg = await thread.send(**make(), **art, allowed_mentions=discord.AllowedMentions.none())
             db.set_meta(key, str(msg.id))
             if key == "arena_panel":
+                db.set_meta("arena_picture", str(msg.id) if art else "")
                 try:
                     await msg.pin(reason="Панель Колизея")
                 except discord.HTTPException:
                     pass
         if db.meta("arena_ping_v2") is None:  # пинг остаётся — ветка видна у легионеров, союзников, гладиаторов
             await ping_arena(client, thread)
+        await panel_picture(thread)
     except discord.HTTPException as e:
         log.warning("Ветка арены: %s", e)
         return thread or channel
@@ -236,6 +240,21 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
     return thread
 
 
+async def panel_picture(thread) -> None:
+    """Панели, поставленной до картинок, — картинка в то же сообщение, один раз."""
+    mid = db.meta("arena_panel")
+    if not mid or db.meta("arena_picture") == mid:
+        return
+    art = pic("arena", thread)
+    if not art:
+        return
+    try:
+        await thread.get_partial_message(int(mid)).edit(attachments=[art["file"]])
+        db.set_meta("arena_picture", mid)
+    except discord.HTTPException as e:
+        log.warning("Картинка панели Колизея: %s", e)
+
+
 async def arena_out(client: discord.Client) -> Optional[discord.abc.Messageable]:
     """Куда писать итоги боёв: ветка арены, иначе канал Колизея."""
     return await arena_thread(client) or colosseum_channel(client)
@@ -253,13 +272,15 @@ async def update_top(client: discord.Client) -> None:
         log.warning("Топ бойцов не обновился: %s", e)
 
 
-async def post_fame(client: discord.Client, embed: discord.Embed, view: Optional[discord.ui.View] = None) -> None:
+async def post_fame(client: discord.Client, embed: discord.Embed, view: Optional[discord.ui.View] = None,
+                    picture: str = "champion") -> None:
     """Карточка в ветку Арены (сейчас — только чемпион турнира); рейтинг под панелью обновляется."""
     where = await arena_out(client)
     if where is None:
         return
     try:
         kw = {"view": view} if view is not None else {}
+        kw |= framed(picture, where, embed)
         await where.send(embed=embed, allowed_mentions=discord.AllowedMentions.none(), **kw)
     except discord.HTTPException as e:
         log.warning("Итог боя в арену: %s", e)
@@ -867,7 +888,8 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
         intro = (f"🦁 Решётка поднимается — на **{a.display_name}** выходит лев!" if b is None
                  else f"⚔️ **{a.display_name}** против **{b.display_name}**! Да начнётся бой!")
         await thread.send(intro + "\n⚔️ Удар бьёт 🏹 Пилум · 🏹 Пилум пробивает 🛡️ Щит · 🛡️ Щит блокирует ⚔️ Удар.\n"
-                          "🔥 Блоки и раны копят ярость — на 100 открывается 💥 **Добить** (двойной урон).")
+                          "🔥 Блоки и раны копят ярость — на 100 открывается 💥 **Добить** (двойной урон).",
+                          **pic("lion" if b is None else "duel", thread))
         winner, crowd = await duel.run()
         verdict = ""
         if crowd:
@@ -909,8 +931,10 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                 log.warning("Долгий турнир: %s", e)
         # итог — только в ветке боя (с кнопкой реванша) и строкой в таблице «Последние бои и игры»; карточек в Арене нет
         view = rematch_view(a.id, b.id if b is not None else LION_ID) if tournament_id is None else None
+        scene = (None if winner is None else "victory" if b is not None else "lion_win" if winner == a.id else "lion_lose")
+        art = pic(scene, thread) if scene else {}   # ничья — без картинки
         await thread.send(text + f"\n\n*Ветка закроется через {'минуту' if view else '20 секунд'}.*",
-                          **({"view": view} if view else {}))
+                          **({"view": view} if view else {}), **art)
         if tournament_id is not None:  # итог — в ветку турнира (уберётся после финала)
             t = db.q("SELECT channel_id FROM tournaments WHERE id = ?", (tournament_id,))
             tch = client.get_channel(t[0]["channel_id"]) if t else None
@@ -1299,7 +1323,7 @@ class TournamentSetupView(discord.ui.View):
             T.set_tprize(tid, self.fee, self.prize)
         t = db.q("SELECT * FROM tournaments WHERE id = ?", (tid,))[0]
         ping = f"<@&{config.MEMBER_ROLE_ID}>" if config.MEMBER_ROLE_ID else None
-        msg = await where.send(content=ping, embed=t_embed(t), view=t_view(t),
+        msg = await where.send(content=ping, embed=t_embed(t), view=t_view(t), **pic("tournament", where),
                                allowed_mentions=discord.AllowedMentions(roles=True))
         db.x("UPDATE tournaments SET message_id = ? WHERE id = ?", (msg.id, tid))
         await interaction.edit_original_response(content=f"🦁 Турнир объявлен: {msg.jump_url}")

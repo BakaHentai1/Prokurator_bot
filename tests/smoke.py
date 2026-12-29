@@ -1554,6 +1554,30 @@ async def t_snow():
         S.active, S.C.is_fighter, S.CHANCES, S.EDIT_PAUSE, S.DB_PATH = old
 
 
+@check("Картинки Колизея: у панели одна и ставится один раз, без файла карточка уходит как раньше")
+async def t_pictures():
+    import re
+    import cogs.pictures as PIC
+    used = set()
+    for mod in ("colosseum", "certamen", "league"):
+        text = (ROOT / "cogs" / f"{mod}.py").read_text(encoding="utf-8")
+        used |= set(re.findall(r'(?:pic|framed)\("(\w+)"', text))
+    assert {"arena", "quiz", "tournament"} <= used
+    for name in used | {"duel", "lion", "lion_win", "lion_lose", "victory", "champion"}:
+        assert (PIC.ART / f"{name}.jpg").exists(), name
+    arena = F.Thread("Арена", Text("колизей"))
+    C.db.set_meta("arena_panel", "5")
+    await C.panel_picture(arena)
+    await C.panel_picture(arena)
+    assert len(F.log) == 1 and F.log[0][0] == "edit"
+    e = discord.Embed(title="x")
+    assert PIC.framed("нет такой", arena, e) == {} and not e.image
+    assert "file" in PIC.framed("quiz", arena, e) and e.image.url == "attachment://quiz.jpg"
+    guild = types.SimpleNamespace(me=object())
+    closed = types.SimpleNamespace(guild=guild, permissions_for=lambda m: types.SimpleNamespace(attach_files=False))
+    assert PIC.pic("quiz", closed) == {}
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess
