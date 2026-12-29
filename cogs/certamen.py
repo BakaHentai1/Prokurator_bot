@@ -278,20 +278,24 @@ def standings() -> list[dict]:
 
 
 def rating_embed(viewer: Optional[discord.abc.User] = None) -> discord.Embed:
+    """В том же виде, что рейтинг бойцов (top_embed в colosseum.py)."""
     from cogs.colosseum import who
+    from cogs.snow import plural, score
     table = standings()
-    lines = []
+    width = max((len(str(r["points"])) for r in table[:10]), default=0)
+    lines = ["-# очки · 🏆 победы в играх"] if table else ["Знатоки ещё не состязались. Начни «Свою игру»!"]
     for i, r in enumerate(table[:10]):
         mark = MEDALS[i] if i < 3 else f"**{i + 1}.**"
         wins = f" · 🏆 {r['wins']}" if r["wins"] else ""
-        lines.append(f"{mark} {who(r['user_id'])} — **{r['points']}** очк.{wins}")
-    e = discord.Embed(title="🧠 РЕЙТИНГ ЗНАТОКОВ — топ 10", color=BRONZE,
-                      description="\n".join(lines) or "Мудрецы ещё не состязались — начните «🏛️ Своя игра» в меню.")
+        lines.append(f"{mark} `{str(r['points']).rjust(width)}` {who(r['user_id'])}{wins}")
     if viewer is not None:
         me = next(((i, r) for i, r in enumerate(table) if r["user_id"] == viewer.id), None)
-        e.add_field(name="Ты", value=f"{me[0] + 1}-е место · {me[1]['points']} очк. · побед {me[1]['wins']} · "
-                                     f"игр {me[1]['games']}" if me else "Ещё не играл.", inline=False)
-    e.set_footer(text="Своя игра · очки копятся, при равенстве выше тот, у кого больше побед")
+        lines.append("### Твой счёт")
+        lines.append(f"{me[0] + 1}-е место, {score(me[1]['points'])}\n{plural(me[1]['games'], 'игра', 'игры', 'игр')}, "
+                     f"{plural(me[1]['wins'], 'победа', 'победы', 'побед')}" if me else "Игр ещё не было.")
+    e = discord.Embed(title="🧠 Рейтинг знатоков", color=BRONZE, description="\n".join(lines))
+    if table:
+        e.set_footer(text="Очки за «Свою игру» копятся. При равенстве выше тот, у кого больше побед.")
     return e
 
 

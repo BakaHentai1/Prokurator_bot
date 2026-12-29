@@ -23,6 +23,7 @@ import random
 import re
 import sqlite3
 import time
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -388,34 +389,41 @@ def add_log(entry: dict) -> None:
         log.warning("Таблица матчей: %s", e)
 
 
-def matches_embed() -> discord.Embed:
-    """10 последних боёв и своих игр: кто, каким классом, итог и короткое описание."""
+def by_days(rows: list[dict], line) -> str:
+    """Записи по дням: дата мелко, под ней по строке на запись."""
     from cogs.operations import local_tz
-    lines = []
-    for r in reversed(load_log()[-10:]):
-        when = datetime.fromtimestamp(r["ts"], local_tz()).strftime("%d.%m %H:%M")
-        if r.get("kind") == "league":
-            res = f"👑 **{r['winner']}** — {r['wins']} поб." if r.get("winner") else "без победителя"
-            lines.append(f"`{when}` 🏆 Турнир «{r['name']}» · {res} · {r['players']} уч.")
-            continue
-        if r.get("kind") == "certamen":
-            res = f"👑 **{r['winner']}** — {r['points']} очк." if r.get("winner") else "без победителя"
-            lines.append(f"`{when}` 🏛️ Своя игра №{r['sid']} · {res} · {r['players']} уч.")
-            continue
-        kind = {"lion": "🦁", "tour": "🦁🏆"}.get(r.get("kind"), "⚔️")
-        a, b = f"{r['a_cls']} {r['a']}", f"{r['b_cls']} {r['b']}"
-        if r.get("winner") == "a":
-            res = f"**{a}** ➜ {b}"
-        elif r.get("winner") == "b":
-            res = f"{a} ➜ **{b}**" if r.get("kind") != "lion" else f"{a} ✖ {b}"
-        else:
-            res = f"{a} 🤝 {b}"
-        extra = f" · {r['note']}" if r.get("note") else ""
-        lines.append(f"`{when}` {kind} {res} · {r['rounds']} р., {r['score']}{extra}")
-    e = discord.Embed(title="📜 Последние бои и игры", color=discord.Color.dark_red(),
-                      description="\n".join(lines) or "Боёв и игр ещё не было.")
-    e.set_footer(text="Жирным — победитель · ➜ кто кого одолел · 🤝 ничья")
-    return e
+    out, day = [], None
+    for r in rows:
+        when = datetime.fromtimestamp(r["ts"], local_tz())
+        if (when.day, when.month) != day:
+            day = (when.day, when.month)
+            out.append(f"-# {when.day} {MONTHS[when.month - 1]}")
+        out.append("- " + line(r, when))
+    return "\n".join(out)
+
+
+def fight_line(r: dict, when=None) -> str:
+    a, b = (discord.utils.escape_markdown(short(r[k])) for k in "ab")
+    if r.get("winner") == "b":
+        a, b = b, a
+    res = f"**{a}** побеждает {b}" if r.get("winner") else f"{a} и {b}: ничья"
+    return res.replace("побеждает Лев", "побеждает льва") if r.get("kind") == "lion" else res
+
+
+def match_line(r: dict, when) -> str:
+    if r.get("kind") in ("league", "certamen"):
+        what = f"Турнир «{r['name']}»" if r["kind"] == "league" else f"Своя игра №{r['sid']}"
+        won = f"победа **{discord.utils.escape_markdown(short(r['winner']))}**" if r.get("winner") else "без победителя"
+        res = f"{what}: {won}"
+    else:
+        res = fight_line(r)
+    return f"`{when:%H:%M}` {res}"
+
+
+def matches_embed() -> discord.Embed:
+    """10 последних боёв и своих игр по дням."""
+    return discord.Embed(title="📜 Последние бои и игры", color=discord.Color.dark_red(),
+                         description=by_days(load_log()[:-11:-1], match_line) or "Боёв и игр ещё не было.")
 
 
 async def say(interaction: discord.Interaction, text: str = None, **kw) -> None:
@@ -1078,7 +1086,7 @@ async def learn_names(client: discord.Client, ids=None) -> None:
         m = guild.get_member(uid)
         key = f"name:{uid}"
         if isinstance(getattr(m, "display_name", None), str):
-            names[uid] = link(m)
+            names[uid] = link(types.SimpleNamespace(display_name=short(m.display_name), name=m.name, id=m.id))
             if db.meta(key) != m.display_name:
                 db.set_meta(key, m.display_name)
             continue
@@ -1090,7 +1098,7 @@ async def learn_names(client: discord.Client, ids=None) -> None:
             except discord.HTTPException as e:
                 log.warning("Имя %s: %s", uid, e)
         if db.meta(key):
-            names[uid] = discord.utils.escape_markdown(db.meta(key))
+            names[uid] = discord.utils.escape_markdown(short(db.meta(key)))
 
 
 TOP_SQL = ("SELECT winner_id AS u, COUNT(*) AS w FROM duels WHERE result = 'win' "
@@ -1098,25 +1106,32 @@ TOP_SQL = ("SELECT winner_id AS u, COUNT(*) AS w FROM duels WHERE result = 'win'
 
 
 def top_embed(viewer: Optional[discord.abc.User] = None) -> discord.Embed:
-    """Рейтинг бойцов: топ-10 по победам."""
-    medals = ["🥇", "🥈", "🥉"]
-    lines, titles = [], []
-    for i, r in enumerate(db.q(TOP_SQL)):
-        wins, losses, _ = db.record(r["u"])
-        mark = medals[i] if i < 3 else f"**{i + 1}.**"
+    """Рейтинг бойцов: топ-10 по победам. Счёт ровным столбиком, имена без тега клана (Павел, 2026-12-30: «аккуратнее»)."""
+    from cogs.snow import plural
+    rows = [(r["u"], *db.record(r["u"])[:2]) for r in db.q(TOP_SQL)]
+    width = max((len(f"{w}:{l}") for _, w, l in rows), default=0)
+    lines, titles = ["-# победы : поражения"] if rows else ["Арена пока пуста, брось первый вызов!"], []
+    for i, (uid, wins, losses) in enumerate(rows):
+        mark = "🥇🥈🥉"[i] if i < 3 else f"**{i + 1}.**"
         title = title_for(wins) or ""
         if title and title not in titles:
             titles.append(title)
         # от титула в строке только значок, расшифровка внизу: с названием строка на телефоне не помещалась
-        lines.append(f"{mark} {who(r['u'])} — **{wins}** поб. / {losses} пор. {title.split(' ')[0]}".rstrip())
-    e = discord.Embed(title="🏆 Рейтинг бойцов — топ 10", color=discord.Color.gold(),
-                      description="\n".join(lines) or "Арена пока пуста — брось первый вызов!")
+        lines.append(f"{mark} `{f'{wins}:{losses}'.rjust(width)}` {who(uid)} {title.split(' ')[0]}".rstrip())
     champ = db.meta("champion")
     if champ:
-        e.add_field(name="👑 Чемпион Арены", value=who(champ), inline=False)
+        lines += ["### Чемпион Арены", who(champ)]
     if viewer is not None:
         w, l, dr = db.record(viewer.id)
-        e.add_field(name="Ты", value=f"{w} поб. · {l} пор. · {dr} ничьих · {title_for(w) or 'ещё без титула'}", inline=False)
+        lines.append("### Твой счёт")
+        if w or l or dr:
+            lines.append(f"{plural(w, 'победа', 'победы', 'побед')}, {plural(l, 'поражение', 'поражения', 'поражений')}, "
+                         f"{plural(dr, 'ничья', 'ничьи', 'ничьих')}")
+            if title_for(w):
+                lines.append(f"Титул: {title_for(w)}")
+        else:
+            lines.append("Боёв ещё не было.")
+    e = discord.Embed(title="🏆 Рейтинг бойцов", color=discord.Color.gold(), description="\n".join(lines))
     if titles:
         e.set_footer(text=f"Титулы: {', '.join(titles)}")
     return e
@@ -1652,19 +1667,7 @@ def short(name: str) -> str:
 
 def last_fights(n: int = 5) -> str:
     """Последние бои для панели: дуэли, турнирные бои и лев (без «Своей игры»). По дням, один бой — одна строка."""
-    from cogs.operations import local_tz
-    lines, day = [], None
-    for r in [r for r in load_log() if r.get("kind") in (None, "duel", "tour", "lion")][:-n - 1:-1]:
-        a, b = (discord.utils.escape_markdown(short(r[k])) for k in "ab")
-        if r.get("winner") == "b":
-            a, b = b, a
-        res = f"**{a}** побеждает {b}" if r.get("winner") else f"{a} и {b}: ничья"
-        when = datetime.fromtimestamp(r["ts"], local_tz())
-        if (when.day, when.month) != day:
-            day = (when.day, when.month)
-            lines.append(f"-# {when.day} {MONTHS[when.month - 1]}")
-        lines.append("- " + (res.replace("побеждает Лев", "побеждает льва") if r.get("kind") == "lion" else res))
-    return "\n".join(lines)
+    return by_days([r for r in load_log() if r.get("kind") in (None, "duel", "tour", "lion")][:-n - 1:-1], fight_line)
 
 
 def panel_embed() -> discord.Embed:

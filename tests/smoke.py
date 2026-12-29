@@ -572,7 +572,7 @@ async def t_hall():
     await C.arena_thread(cl)
     await C.arena_thread(cl)
     assert [e[0] for e in F.log].count("del") == 1
-    assert "топ 10" in C.top_embed().title
+    assert "Рейтинг бойцов" in C.top_embed().title
 
 
 @check("Префектура: ветка панели создаётся, списки в ней")
@@ -977,7 +977,7 @@ async def t_cert_game():
         assert any(e[0] == "send" and "итоги" in e[2] for e in F.log)
         assert C.load_log()[-1]["kind"] == "certamen" and "Своя игра №" in C.matches_embed().description
         assert not any(e[0] == "send" and "Своя игра №" in e[2] and "итоги" in e[2] for e in F.log)  # без карточки
-        assert "ЗНАТОКОВ" in C.rating_page("scholars", types.SimpleNamespace(id=1)).title
+        assert "знатоков" in C.rating_page("scholars", types.SimpleNamespace(id=1)).title
         _, err3 = await CE.start_game(cl, types.SimpleNamespace(id=5))
         assert err3 and "Следующая общая игра" in err3
         assert CE.db.q("SELECT COUNT(*) AS n FROM questions WHERE uses = 1")[0]["n"] == 10
@@ -1186,7 +1186,7 @@ async def t_duel_flow():
         logged = C.load_log()
         assert len(logged) == 2 and logged[0]["kind"] == "lion" and logged[1]["kind"] == "duel"
         me = C.matches_embed()
-        assert me.description.count("\n") == 1 and "Лев" in me.description and "Марк" in me.description
+        assert me.description.count("\n- `") == 2 and "Лев" in me.description and "Марк" in me.description
         assert "📜" in C.rating_page("matches", None).title
         # карточка раунда: кто что сделал и сколько нанёс
         d.moves = {11: "strike"}
@@ -1694,7 +1694,7 @@ async def t_names():
         del here[12]                       # ушёл с сервера
         await C.learn_names(client)
         d = C.top_embed().description
-        assert "<@" not in d and "[[=Л=] Марк](https://discord.com/users/11)" in d and "Гай" in d and "Гость" in d
+        assert "<@" not in d and "[Марк](https://discord.com/users/11)" in d and "Гай" in d and "Гость" in d
         assert asked == [13]
         old_log = C.load_log
         fight = lambda i, w, k="duel": {"ts": i, "kind": k, "a": f"А_{i}", "b": "Лев" if k == "lion" else f"Б{i}", "winner": w}
@@ -1727,8 +1727,8 @@ async def t_names():
         i.user.guild_permissions = None
         await C.show_ratings(i)
         assert sent[0] == ("defer", True) and sent[1][1]["ephemeral"] and "бойцов" in sent[1][1]["embed"].title
-        assert "2 поб." in sent[1][1]["embed"].fields[-1].value
-        for btn, title in zip(C.RatingsView().children, ("бойцов", "ЗНАТОКОВ", "Последние бои")):
+        assert "### Твой счёт\n2 победы" in sent[1][1]["embed"].description
+        for btn, title in zip(C.RatingsView().children, ("бойцов", "знатоков", "Последние бои")):
             await btn.callback(i)
             assert title in sent[-1][1]["embed"].title and sum(b.disabled for b in sent[-1][1]["view"].children) == 1
     finally:
