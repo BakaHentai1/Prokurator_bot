@@ -1648,6 +1648,9 @@ async def t_pictures():
     assert {"arena", "quiz", "tournament"} <= used
     for name in used | {"duel", "lion", "lion_win", "lion_lose", "victory", "champion"}:
         assert (PIC.ART / f"{name}.jpg").exists(), name
+    for name in ("duel", "lion", "lion_win", "lion_lose", "victory"):   # сцены боя — по кругу, без повтора подряд
+        shown = [PIC.turn(name) for _ in range(4)]
+        assert set(shown) == {name, f"{name}2", f"{name}3"} and shown[0] == shown[3], shown
     arena = F.Thread("Арена", Text("колизей"))
     C.db.set_meta("arena_panel", "5")
     await C.panel_picture(arena)

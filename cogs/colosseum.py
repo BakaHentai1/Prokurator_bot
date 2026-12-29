@@ -34,7 +34,7 @@ import config
 from cogs.util import connect_db, get_thread, SqlMixin
 from cogs import gladiators as G
 from cogs import treasury as T
-from cogs.pictures import framed, pic
+from cogs.pictures import framed, pic, turn
 from cogs.consulate import can_create, has_any, is_admin, legion_roles
 
 log = logging.getLogger("colosseum")
@@ -887,7 +887,7 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                  else f"⚔️ **{a.display_name}** против **{b.display_name}**! Да начнётся бой!")
         await thread.send(intro + "\n⚔️ Удар бьёт 🏹 Пилум · 🏹 Пилум пробивает 🛡️ Щит · 🛡️ Щит блокирует ⚔️ Удар.\n"
                           "🔥 Блоки и раны копят ярость — на 100 открывается 💥 **Добить** (двойной урон).",
-                          **pic("lion" if b is None else "duel", thread))
+                          **pic(turn("lion" if b is None else "duel"), thread))
         winner, crowd = await duel.run()
         verdict = ""
         if crowd:
@@ -930,7 +930,7 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
         # итог — только в ветке боя (с кнопкой реванша) и строкой в таблице «Последние бои и игры»; карточек в Арене нет
         view = rematch_view(a.id, b.id if b is not None else LION_ID) if tournament_id is None else None
         scene = (None if winner is None else "victory" if b is not None else "lion_win" if winner == a.id else "lion_lose")
-        art = pic(scene, thread) if scene else {}   # ничья — без картинки
+        art = pic(turn(scene), thread) if scene else {}   # ничья — без картинки
         await thread.send(text + f"\n\n*Ветка закроется через {'минуту' if view else '20 секунд'}.*",
                           **({"view": view} if view else {}), **art)
         if tournament_id is not None:  # итог — в ветку турнира (уберётся после финала)

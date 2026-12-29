@@ -4,12 +4,25 @@
 Файл прикладывается один раз при отправке; правка карточки или кнопок его не трогает.
 """
 import logging
+import random
 from pathlib import Path
 
 import discord
 
 log = logging.getLogger("pictures")
 ART = Path(__file__).resolve().parent.parent / "assets" / "colosseum"
+
+
+_turn: dict[str, int] = {}
+
+
+def turn(name: str) -> str:
+    """Следующая картинка сцены по кругу: duel, duel2, duel3… (сколько файлов есть). Подряд не повторяется."""
+    names = [name]
+    while (ART / f"{name}{len(names) + 1}.jpg").exists():
+        names.append(f"{name}{len(names) + 1}")
+    _turn[name] = (_turn[name] + 1 if name in _turn else random.randrange(len(names))) % len(names)
+    return names[_turn[name]]
 
 
 def pic(name: str, where) -> dict:
