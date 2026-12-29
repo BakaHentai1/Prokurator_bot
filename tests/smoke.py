@@ -1610,7 +1610,15 @@ async def t_snow():
         await S.tell(client, a, "hit", "ещё раз")        # второй тег заменяет первый
         assert [x[0] for x in F.log] == ["send", "del"] and "ещё раз" in tags(1)[-1].content
         assert len(S.board_embeds(guild)[1].description) < 4096
-        assert all((S.ART / f"{k}.jpg").exists() for k in ("start", *S.PHRASES)) and S.scene() == "miss"
+        last = S.db.q("SELECT MAX(id) AS i FROM throws")[0]["i"]
+        S.CHANCES, shown = {"hit": 1}, []
+        for _ in range(5):                               # попадания: картинки по очереди
+            S.throw(c, a)
+            shown.append(S.scene())
+        assert set(shown) == set(S.HIT_SCENES) and shown[0] == shown[4] and all(x != y for x, y in zip(shown, shown[1:]))
+        S.db.x("DELETE FROM throws WHERE id > ?", (last,))
+        S.CHANCES = {"miss": 1}
+        assert all((S.ART / f"{k}.jpg").exists() for k in ("start", *S.HIT_SCENES, *S.PHRASES)) and S.scene() == "miss"
         await S.refresh(client)
         F.log.clear()
         S.throw(c, a)

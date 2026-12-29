@@ -32,6 +32,7 @@ COOLDOWN = 5 * 60
 TAG_TTL = 10 * 60   # сколько висит тег того, в кого попали
 ART = Path(__file__).resolve().parent.parent / "assets" / "newyear" / "snow"
 EDIT_PAUSE = 2      # секунд между правками доски, когда бросают сразу несколько человек
+HIT_SCENES = ("hit", "hit2", "hit3", "hit4")
 POINTS = {"hit": 1, "head": 3}
 CHANCES = {"hit": 45, "head": 7, "miss": 23, "dodge": 19, "self": 6}   # в процентах
 MARKS = {"hit": "💥", "head": "🎯", "miss": "💨", "dodge": "🛡️", "self": "🤕"}
@@ -173,9 +174,14 @@ def score(n: int) -> str:
 # ---------- доска ----------
 
 def scene() -> str:
-    """Какую картинку показать: по исходу последнего броска."""
+    """Какую картинку показать: по исходу последнего броска. Для попаданий их четыре, по очереди (Павел, 2026-12-30)."""
     row = db.q("SELECT result FROM throws ORDER BY id DESC LIMIT 1")
-    return row[0]["result"] if row else "start"
+    if not row:
+        return "start"
+    if row[0]["result"] != "hit":
+        return row[0]["result"]
+    n = db.q("SELECT COUNT(*) AS n FROM throws WHERE result = 'hit'")[0]["n"]
+    return HIT_SCENES[(n - 1) % len(HIT_SCENES)]
 
 
 def board_embeds(guild, picture: bool = True) -> list[discord.Embed]:
