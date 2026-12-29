@@ -1191,10 +1191,17 @@ async def t_duel_flow():
         # карточка раунда: кто что сделал и сколько нанёс
         d.moves = {11: "strike"}
         pend = d.card(3)
-        assert "✅ Марк" in pend.description and "⌛ Луций" in pend.description
-        res = d.card(3, {"text": "удар", "dealt": {11: 18, 12: 0}, "moves": {11: "strike", 12: "tangled"}})
-        vals = [f.value for f in res.fields]
-        assert "Удар" in vals[0] and "**18**" in vals[0] and "В сети" in vals[1] and "**0**" in vals[1]
+        assert "**Марк**, Секутор · ✅" in pend.description and "**Луций**, Фракиец · ⌛" in pend.description
+        assert pend.description.count("🟩" * 10 + " **100**/100") == 2 and "Раунд 3 из" in pend.title
+        d.f[12].hp = 20
+        d.last = {"round": 3, "text": "удар", "dealt": {11: 18, 12: 0}, "moves": {11: "strike", 12: "tangled"}}
+        res = d.card(3, final=True).description
+        assert "Марк: ⚔️ Удар · Луций: 🕸️ в сети" in res and "🟥🟥⬛⬛⬛⬛⬛⬛⬛⬛ **20**/100 (−18)" in res and "Выбирайте" not in res
+        for art in ("victory", "lion_win", "lion_lose"):      # у каждой картинки итога есть своя фраза
+            for p in C.pic.__globals__["ART"].glob(f"{art}*.jpg"):
+                assert p.stem in C.SCENES, p.stem
+        end = d.end_card(11, "victory")
+        assert "**Марк** побеждает **Луций** за" in end.description and C.SCENES["victory"] in end.description
         # союзник может выйти на арену; роль «Гладиатор» — с правами только на Колизей
         orig = C.has_any
         config.ALLY_ROLE_ID = 61

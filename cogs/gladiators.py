@@ -24,10 +24,10 @@ BEATS = {("strike", "pilum"), ("pilum", "shield"), ("shield", "strike")}
 DMG = {"strike": (18, 28), "pilum": (16, 26), "shield": (10, 18)}
 
 CLASSES = {
-    "murmillo": {"emoji": "🛡️", "name": "Мурмиллон", "hp": 105, "desc": "крепкий щит: контратака сильнее, пилум по щиту слабее"},
-    "retiarius": {"emoji": "🕸️", "name": "Ретиарий", "hp": 95, "desc": "сеть: выиграв размен, может опутать врага на ход"},
-    "secutor": {"emoji": "⚔️", "name": "Секутор", "hp": 100, "desc": "удар гладиусом +30%"},
-    "thrax": {"emoji": "🏹", "name": "Фракиец", "hp": 100, "desc": "меткий пилум: +25%, от него не увернуться"},
+    "murmillo": {"emoji": "🛡️", "name": "Мурмиллон", "hp": 105, "desc": "щит бьёт в ответ на 30% сильнее, пилум по нему слабее"},
+    "retiarius": {"emoji": "🕸️", "name": "Ретиарий", "hp": 95, "desc": "удачный удар может набросить сеть: враг пропустит ход"},
+    "secutor": {"emoji": "⚔️", "name": "Секутор", "hp": 100, "desc": "удар мечом на 30% сильнее"},
+    "thrax": {"emoji": "🏹", "name": "Фракиец", "hp": 100, "desc": "пилум на 25% сильнее, от него не увернуться"},
 }
 LION = {"emoji": "🦁", "name": "Лев", "hp": 140}
 
@@ -40,11 +40,15 @@ SLIP = 0.04
 NET = 0.35
 
 LION_TELLS = {
-    "strike": "🦁 Лев припадает к песку и напрягает лапы — готовит прыжок…",
-    "shield": "🦁 Лев пятится и кружит, не сводя глаз — ждёт твоей атаки…",
-    "pilum": "🦁 Лев хлещет хвостом и заносит лапу…",
+    "strike": "🦁 Лев припал к песку. Похоже, сейчас прыгнет.",
+    "shield": "🦁 Лев пятится и кружит. Похоже, ждёт твоей атаки.",
+    "pilum": "🦁 Лев заносит лапу. Похоже, сейчас ударит.",
 }
-LION_ACT = {"strike": "бросается в прыжке", "shield": "уходит от удара и рвёт когтями", "pilum": "бьёт тяжёлой лапой"}
+# у зверя те же три хода, но свои названия: копья и щита у него нет
+LION_MOVES = {"strike": ("🐾", "Прыжок"), "shield": ("👁️", "Засада"), "pilum": ("🐾", "Лапа")}
+LION_ACT = {"strike": "прыгает на бойца", "shield": "уходит от удара и рвёт когтями", "pilum": "бьёт лапой в обход щита"}
+RULES = "Удар быстрее пилума, пилум пробивает щит, щит отбивает удар."
+LION_RULES = "Щит отбивает прыжок, удар быстрее лапы, пилум достаёт льва в засаде."
 
 
 @dataclass
@@ -79,7 +83,7 @@ def make(fid: int, name: str, cls: str) -> Fighter:
 
 def class_line(cls: str) -> str:
     c = CLASSES[cls]
-    return f"{c['emoji']} **{c['name']}** · {c['hp']} HP — {c['desc']}"
+    return f"{c['emoji']} **{c['name']}**, {c['hp']} здоровья\n{c['desc'][0].upper()}{c['desc'][1:]}."
 
 
 # ---------- урон ----------
@@ -88,7 +92,7 @@ def _roll(att: Fighter, dfn: Fighter, move: str, rng, dodgeable: bool = True) ->
     """Урон атакующего ходом move по защитнику (с классами, критами, уклонением)."""
     if dodgeable and not dfn.tangled and not (att.cls == "thrax" and move == "pilum") and rng.random() < DODGE:
         dfn.stats["dodges"] += 1
-        return 0, f" {dfn.name} уворачивается!"
+        return 0, f"**{dfn.name}** уворачивается."
     lo, hi = DMG[move]
     d = rng.randint(lo, hi)
     mult = 1.0
@@ -106,7 +110,7 @@ def _roll(att: Fighter, dfn: Fighter, move: str, rng, dodgeable: bool = True) ->
     crit = CRIT * (2 if att.cls == "thrax" and move == "pilum" else 1)
     if rng.random() < crit:
         mult *= 1.5
-        note = " **Крит!**"
+        note = " Критический удар!"
         att.stats["crits"] += 1
     return max(1, int(d * mult)), note
 
@@ -119,9 +123,20 @@ def _hurt(f: Fighter, dmg: int) -> None:
 
 def _act(f: Fighter, move: str) -> str:
     if f.lion:
-        return f"Лев {LION_ACT[move]}"
-    return {"strike": f"{f.name} бьёт гладиусом", "pilum": f"{f.name} мечет пилум",
-            "shield": f"{f.name} принимает удар на щит и контратакует"}[move]
+        return f"**{f.name}** {LION_ACT[move]}."
+    return f"**{f.name}** " + {"strike": "бьёт мечом.", "pilum": "бросает пилум.",
+                               "shield": "отбивает атаку щитом и бьёт в ответ."}[move]
+
+
+def _loss(f: Fighter, dmg: int) -> str:
+    return f"**{f.name}** теряет {dmg}."
+
+
+def move_name(f: Fighter, move: str) -> str:
+    """Ход для карточки: «⚔️ Удар», у льва «🐾 Прыжок»."""
+    if move == "tangled":
+        return "🕸️ в сети"
+    return " ".join((LION_MOVES if f.lion else MOVES)[move])
 
 
 def resolve(a: Fighter, b: Fighter, ma: str, mb: str, rng=random) -> str:
@@ -135,7 +150,7 @@ def resolve(a: Fighter, b: Fighter, ma: str, mb: str, rng=random) -> str:
     lines: list[str] = []
 
     if "finisher" not in (ma, mb) and "tangled" not in (ma, mb) and rng.random() < SLIP:
-        text = "Оба поскользнулись на песке арены. Толпа смеётся. 😄"
+        text = "Оба поскользнулись на песке. Никто не ранен."
     elif "finisher" in (ma, mb):
         for att, dfn, m_att, m_dfn in ((a, b, ma, mb), (b, a, mb, ma)):
             if m_att != "finisher":
@@ -146,41 +161,41 @@ def resolve(a: Fighter, b: Fighter, ma: str, mb: str, rng=random) -> str:
             d = rng.randint(lo, hi) * 2
             if m_dfn == "shield":
                 d //= 2
-                lines.append(f"💥 {att.name} обрушивает добивающий удар — щит {dfn.name} трещит, но держит! (−{d})")
+                lines.append(f"💥 **{att.name}** наносит добивающий удар, щит гасит половину. {_loss(dfn, d)}")
             else:
-                lines.append(f"💥 {att.name} в ярости добивает {dfn.name}! (−{d})")
+                lines.append(f"💥 **{att.name}** наносит добивающий удар. {_loss(dfn, d)}")
             _hurt(dfn, d)
             att.stats["best"] = max(att.stats["best"], d)
         for att, dfn, m_att, m_dfn in ((a, b, ma, mb), (b, a, mb, ma)):
             if m_dfn == "finisher" and m_att in ("strike", "pilum"):   # встречный удар тоже доходит
                 d, note = _roll(att, dfn, m_att, rng)
                 if d:
-                    lines.append(f"{_act(att, m_att)} в ответ (−{d}){note}")
+                    lines.append(f"{_act(att, m_att)} {_loss(dfn, d)}{note}")
                     _hurt(dfn, d)
                 elif note:
                     lines.append(note.strip())
         text = "\n".join(lines)
     elif "tangled" in (ma, mb):
         if ma == "tangled" and mb == "tangled":
-            text = "Оба барахтаются в сетях. Трибуны свистят."
+            text = "Оба в сетях и пропускают ход. Никто не ранен."
         else:
             att, dfn, m = (b, a, mb) if ma == "tangled" else (a, b, ma)
             d, note = _roll(att, dfn, m, rng, dodgeable=False)
             _hurt(dfn, d)
             att.stats["best"] = max(att.stats["best"], d)
-            text = f"🕸️ {dfn.name} бьётся в сети — {_act(att, m)}! (−{d}){note}"
+            text = f"🕸️ **{dfn.name}** в сети и пропускает ход. {_act(att, m)} {_loss(dfn, d)}{note}"
     elif ma == mb:
         if ma == "shield":
-            text = "Оба прикрылись щитами и кружат по арене…"
+            text = ("Лев ждёт атаки, боец закрылся щитом." if a.lion or b.lion else "Оба закрылись щитами.") + " Никто не ранен."
         else:
             rng_lo = {"strike": (8, 16), "pilum": (6, 12)}[ma]
             da, db_ = rng.randint(*rng_lo), rng.randint(*rng_lo)
             _hurt(a, da)
             _hurt(b, db_)
-            what = "Гладиусы скрестились" if ma == "strike" else "Пилумы летят навстречу"
+            what = "Оба бьют мечами одновременно." if ma == "strike" else "Оба бросают пилумы одновременно."
             if a.lion or b.lion:
-                what = "Сшибка со зверем"
-            text = f"{what}! {a.name} (−{da}), {b.name} (−{db_})."
+                what = "Боец и лев бьют одновременно."
+            text = f"{what} {_loss(a, da)} {_loss(b, db_)}"
     else:
         att, dfn, m = (a, b, ma) if (ma, mb) in BEATS else (b, a, mb)
         d, note = _roll(att, dfn, m, rng)
@@ -189,13 +204,13 @@ def resolve(a: Fighter, b: Fighter, ma: str, mb: str, rng=random) -> str:
         if d:
             _hurt(dfn, d)
             att.stats["best"] = max(att.stats["best"], d)
-            text = f"{_act(att, m)} — по {dfn.name}! (−{d}){note}"
+            text = f"{_act(att, m)} {_loss(dfn, d)}{note}"
             if att.cls == "retiarius" and rng.random() < NET:
                 dfn.tangled = True
                 att.stats["nets"] += 1
-                text += f"\n🕸️ {att.name} набрасывает сеть — {dfn.name} пропустит следующий ход!"
+                text += f"\n🕸️ **{att.name}** набрасывает сеть: **{dfn.name}** пропустит следующий ход."
         else:
-            text = f"{_act(att, m)}…{note}"
+            text = f"{_act(att, m)} {note}"
     for f in (a, b):              # сеть держит один ход
         if was_tangled[f.id]:
             f.tangled = False
@@ -230,16 +245,21 @@ def winner_of(a: Fighter, b: Fighter, close: int = 10) -> tuple[Optional[int], b
     return (a.id if a.hp > b.hp else b.id), False
 
 
-def hearts(f: Fighter) -> str:
-    filled = round(max(f.hp, 0) / f.max_hp * 10)
-    return f"{'❤️' * filled}{'🖤' * (10 - filled)} **{max(f.hp, 0)}**/{f.max_hp}"
+def bar(hp: int, top: int, lost: int = 0) -> str:
+    """Полоска здоровья: зелёная, ниже половины жёлтая, ниже четверти красная."""
+    hp = max(hp, 0)
+    full = min(10, max(1, round(hp / top * 10))) if hp else 0
+    colour = "🟩" if hp * 2 > top else "🟨" if hp * 4 > top else "🟥"
+    return f"{colour * full}{'⬛' * (10 - full)} **{hp}**/{top}" + (f" (−{lost})" if lost > 0 else "")
 
 
-def status(f: Fighter) -> str:
-    """Здоровье, ярость и сеть — для карточки раунда."""
-    lines = [hearts(f)]
+def status(f: Fighter, mark: str = "", lost: int = 0) -> str:
+    """Боец в карточке: имя и класс, здоровье, ярость."""
+    lines = [f"**{f.name}**" + ("" if f.lion else f", {CLASSES[f.cls]['name']}") + (f" · {mark}" if mark else ""),
+             bar(f.hp, f.max_hp, lost)]
     if not f.lion:
-        lines.append(f"🔥 Ярость {f.rage}/{RAGE_MAX}" + (" — **💥 можно добить!**" if f.can_finish() else ""))
+        full = f.rage * 5 // RAGE_MAX
+        lines.append(f"{'🟧' * full}{'⬛' * (5 - full)} " + ("**ярость полная, можно добить!**" if f.can_finish() else f"ярость {f.rage}"))
     if f.tangled:
-        lines.append("🕸️ В сети — пропустит ход")
+        lines.append("В сети: пропустит ход")
     return "\n".join(lines)

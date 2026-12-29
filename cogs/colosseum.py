@@ -444,6 +444,29 @@ ROUND_PAUSE = 1
 LION_ID = 0
 
 
+def nick(member) -> str:
+    return discord.utils.escape_markdown(short(member.display_name))
+
+
+def won_line(winner: str, loser: str, rounds: int) -> str:
+    from cogs.snow import plural
+    return f"**{winner}** побеждает {'льва' if loser == 'Лев' else f'**{loser}**'} за {plural(rounds, 'раунд', 'раунда', 'раундов')}."
+
+
+# Что нарисовано на картинке итога — одной понятной фразой. Новая картинка lion_win4.jpg = новая строка здесь.
+SCENES = {
+    "victory": "Проигравший лежит на песке и видит звёзды.",
+    "victory2": "Проигравший сдаётся и машет белым флагом.",
+    "victory3": "Проигравший бросает щит и убегает с арены.",
+    "lion_win": "Лев лежит на песке и видит звёзды, трибуны ликуют.",
+    "lion_win2": "Лев сдался и катает победителя по арене.",
+    "lion_win3": "Лев убегает с арены с пластырем на лбу.",
+    "lion_lose": "Боец бросает меч и каску и убегает с арены.",
+    "lion_lose2": "Лев забирает каску бойца и ложится отдыхать.",
+    "lion_lose3": "Боец спасается от льва на колонне.",
+}
+
+
 class ClassView(discord.ui.View):
     """Перед боем каждый выбирает класс гладиатора (30 секунд, иначе — случайный)."""
 
@@ -494,11 +517,11 @@ class MoveView(discord.ui.View):
                 return
             f = d.f[uid]
             if key == "finisher" and not f.can_finish():
-                await say(interaction, f"🔥 Ярость {f.rage}/{G.RAGE_MAX} — добить пока нельзя. "
-                                       "Блокируй удары щитом и держи удар.")
+                await say(interaction, f"Добить пока нельзя: ярость {f.rage} из {G.RAGE_MAX}. "
+                                       "Она растёт, когда отбиваешь атаку щитом или получаешь рану.")
                 return
             d.moves[uid] = key
-            await say(interaction, f"{G.MOVES[key][0]} Ход принят: **{G.MOVES[key][1]}**.")
+            await interaction.response.defer()   # подтверждение видно на самой карточке, лишних сообщений нет
             if all(h in d.moves for h in d.humans):
                 d.ready.set()
             else:
@@ -521,7 +544,8 @@ class Duel:
         self.moves: dict[int, str] = {}
         self.ready = asyncio.Event()
         self.f: dict[int, G.Fighter] = {}
-        self.best = (0, "")
+        self.best = (0, "")               # самый сильный удар: (урон, чей)
+        self.last: Optional[dict] = None  # прошлый раунд: что было, ходы, урон
         self.rounds = 0
         self.fid: Optional[int] = None    # ставки на этот бой (cogs/treasury.py)
         self.round_msg = None
@@ -536,27 +560,31 @@ class Duel:
     def fb(self) -> G.Fighter:
         return self.f[LION_ID if self.lion else self.b.id]
 
-    def card(self, rnd: int, result: Optional[dict] = None) -> discord.Embed:
-        """Карточка раунда: до ходов — кто уже сходил; после — кто что сделал и сколько урона нанёс."""
-        fighters = (self.fa, self.fb)
-        if result is None:
-            wait = " · ".join(f"{'✅' if f.id in self.moves else '⌛'} {f.name}"
-                              for f in fighters if not f.lion)
-            e = discord.Embed(title=f"⚔️ Раунд {rnd} — выбирайте ход", color=discord.Color.dark_red(),
-                              description=(f"{self.tell}\n\n" if self.tell else "")
-                              + f"{wait}\n⏳ Ход — <t:{self.deadline}:R>")
-            for f in fighters:
-                e.add_field(name=f.title, value=G.status(f), inline=True)
-            return e
-        e = discord.Embed(title=f"⚔️ Раунд {rnd} — итог", color=discord.Color.orange(),
-                          description=result["text"])
-        for f in fighters:
-            m = result["moves"][f.id]
-            move = "🕸️ В сети — пропуск хода" if m == "tangled" else f"{G.MOVES[m][0]} {G.MOVES[m][1]}"
-            dealt = result["dealt"][f.id]
-            e.add_field(name=f.title, inline=True,
-                        value=f"Ход: **{move}**\nНанёс урона: **{dealt}**\n{G.status(f)}")
-        return e
+    def card(self, rnd: int, final: bool = False) -> discord.Embed:
+        """Одна карточка на весь бой: здоровье обоих, прошлый раунд и чей ход. final — бой окончен, ходить уже нечем."""
+        parts = []
+        lost = {} if self.last is None else {self.fa.id: self.last["dealt"][self.fb.id], self.fb.id: self.last["dealt"][self.fa.id]}
+        for f in (self.fa, self.fb):
+            mark = "" if final or self.lion else "✅ ход сделан" if f.id in self.moves else "⌛ думает"
+            parts.append(G.status(f, mark, lost.get(f.id, 0)))
+        text = "\n\n".join(parts)
+        if self.last is not None:
+            moves = " · ".join(f"{f.name}: {G.move_name(f, self.last['moves'][f.id])}" for f in (self.fa, self.fb))
+            text += f"\n### Раунд {self.last['round']}\n{moves}\n{self.last['text']}"
+        if not final:
+            text += (f"\n### {'Твой ход' if self.lion else 'Выбирайте ход'}\n" + (f"{self.tell}\n" if self.tell else "")
+                     + f"-# {G.LION_RULES if self.lion else G.RULES}\n-# Не успеешь, бот походит за тебя <t:{self.deadline}:R>")
+        return discord.Embed(title=f"⚔️ Раунд {rnd} из {MAX_ROUNDS}", description=text, color=discord.Color.dark_red())
+
+    async def show(self, embed: discord.Embed, view: Optional[discord.ui.View]) -> None:
+        """Карточка боя правится на месте; удалили её — ставим новую."""
+        if self.round_msg is not None:
+            try:
+                await self.round_msg.edit(embed=embed, view=view)
+                return
+            except discord.NotFound:
+                pass
+        self.round_msg = await self.thread.send(embed=embed, **({"view": view} if view else {}))
 
     async def show_pending(self) -> None:
         if self.round_msg is not None:
@@ -575,23 +603,22 @@ class Duel:
         self.ready = asyncio.Event()
         view = ClassView(self)
         msg = await self.thread.send(embed=discord.Embed(
-            title="🏛️ Выберите класс гладиатора", color=discord.Color.dark_red(),
-            description="\n".join(G.class_line(k) for k in G.CLASSES)
-            + f"\n\n⏳ {CLASS_TIMEOUT} с, иначе — случайный."), view=view)
+            title="🏛️ Выбери класс гладиатора", color=discord.Color.dark_red(),
+            description="\n\n".join(G.class_line(k) for k in G.CLASSES)
+            + f"\n\n-# Не выберешь за {CLASS_TIMEOUT} секунд, класс достанется случайный."), view=view)
         await self._wait(CLASS_TIMEOUT)
         view.stop()
         for uid in self.humans:
             self.classes.setdefault(uid, random.choice(list(G.CLASSES)))
-        self.f[self.a.id] = G.make(self.a.id, self.a.display_name, self.classes[self.a.id])
+        self.f[self.a.id] = G.make(self.a.id, nick(self.a), self.classes[self.a.id])
         if self.lion:
             self.f[LION_ID] = G.make(LION_ID, "Лев", "lion")
         else:
-            self.f[self.b.id] = G.make(self.b.id, self.b.display_name, self.classes[self.b.id])
-        e = discord.Embed(title=f"{self.fa.title}  ⚔️  {self.fb.title}", color=discord.Color.dark_red())
-        for f in (self.fa, self.fb):
-            e.add_field(name=f.title, value=G.class_line(f.cls) if not f.lion else
-                        "140 HP · раненый бьёт сильнее · иногда выдаёт свой ход повадкой", inline=False)
-        await msg.edit(embed=e, view=None)
+            self.f[self.b.id] = G.make(self.b.id, nick(self.b), self.classes[self.b.id])
+        about = [f"**{f.name}**\n" + ("140 здоровья. Раненый бьёт сильнее, иногда выдаёт свой следующий ход." if f.lion
+                                      else G.class_line(f.cls).split(" ", 1)[1]) for f in (self.fa, self.fb)]
+        await msg.edit(embed=discord.Embed(title="⚔️ Бой начинается", description="\n\n".join(about),
+                                           color=discord.Color.dark_red()), view=None)
 
     async def run(self) -> tuple[Optional[int], bool]:
         """Проводит бой. Возвращает (победитель или None, нужен ли суд толпы)."""
@@ -610,12 +637,10 @@ class Duel:
                 self.tell = G.lion_tell(planned) or ""
             self.deadline = int(time.time()) + int(MOVE_TIMEOUT)
             view = MoveView(self)
-            msg = await self.thread.send(embed=self.card(rnd), view=view)
-            self.round_msg = msg
+            await self.show(self.card(rnd), view)
             if not all(h in self.moves for h in self.humans):
                 await self._wait(MOVE_TIMEOUT)
             view.stop()
-            self.round_msg = None
             for uid in self.humans:
                 self.moves.setdefault(uid, random.choice(G.BASIC))
             ma = self.moves[self.a.id]
@@ -624,61 +649,70 @@ class Duel:
             hp_a, hp_b = self.fa.hp, self.fb.hp
             text = G.resolve(self.fa, self.fb, ma, mb)
             dealt = {self.fa.id: hp_b - self.fb.hp, self.fb.id: hp_a - self.fa.hp}
-            if max(dealt.values()) > self.best[0]:
-                self.best = (max(dealt.values()), text.splitlines()[0])
-            await msg.edit(embed=self.card(rnd, {"text": text, "dealt": dealt,
-                                                 "moves": {self.fa.id: ma, self.fb.id: mb}}), view=None)
+            for f in (self.fa, self.fb):
+                if dealt[f.id] > self.best[0]:
+                    self.best = (dealt[f.id], f.name)
+            self.last = {"round": rnd, "text": text, "dealt": dealt, "moves": {self.fa.id: ma, self.fb.id: mb}}
             if self.fa.hp <= 0 or self.fb.hp <= 0:
                 break
             await asyncio.sleep(ROUND_PAUSE)
+        await self.show(self.card(self.rounds, final=True), None)
         winner, crowd = G.winner_of(self.fa, self.fb)
         if self.lion and crowd:  # со львом толпа не судит: у кого больше HP
             winner = None if self.fa.hp == self.fb.hp else (self.a.id if self.fa.hp > self.fb.hp else LION_ID)
             crowd = False
         return winner, crowd
 
-    def feats(self) -> str:
-        parts = []
+    def feats(self) -> list[str]:
+        """Чем запомнился бой: самый сильный удар и что удалось каждому."""
+        lines = [f"Самый сильный удар: {self.best[0]} ({self.best[1]})"] if self.best[0] else []
         for f in (self.fa, self.fb):
-            st = f.stats
-            bits = [f"💥×{st['finishers']}" if st["finishers"] else "", f"🕸️×{st['nets']}" if st["nets"] else "",
-                    f"крит×{st['crits']}" if st["crits"] else "", f"уворот×{st['dodges']}" if st["dodges"] else ""]
-            bits = [b for b in bits if b]
+            bits = [f"{name} {f.stats[key]}" for key, name in (("finishers", "добиваний"), ("nets", "сетей"), ("crits", "критов"),
+                                                                ("dodges", "уворотов")) if f.stats[key]]
             if bits:
-                parts.append(f"{f.name}: {' '.join(bits)}")
-        return " · ".join(parts)
+                lines.append(f"{f.name}: {', '.join(bits)}")
+        return lines
 
     def summary(self, winner: Optional[int]) -> str:
-        A, B = self.fa, self.fb
-        if self.lion:
-            if winner == self.a.id:
-                text = (f"🦁 **{self.a.display_name}** ({A.title}) поверг льва за {self.rounds} раунд(а), "
-                        f"осталось {max(A.hp, 0)} HP. Толпа ревёт: «Ave!»")
-            elif winner is None:
-                text = f"🦁 **{self.a.display_name}** и лев разошлись, не одолев друг друга."
-            else:
-                text = (f"🦁 Лев растерзал **{self.a.display_name}** ({A.title}) за {self.rounds} раунд(а). "
-                        f"У зверя осталось {max(B.hp, 0)} HP.")
-            if self.feats():
-                text += f"\n{self.feats()}"
-            return text
+        """Одной строкой: кто кого победил и за сколько раундов."""
         if winner is None:
-            return (f"🏟️ **{self.a.display_name}** ({A.title}) и **{self.b.display_name}** ({B.title}) "
-                    f"бились {self.rounds} раунд(ов) — ничья.")
-        w, l = (self.a, self.b) if winner == self.a.id else (self.b, self.a)
-        fw, fl = self.f[w.id], self.f[l.id]
-        text = (f"🏟️ **{w.display_name}** ({fw.title}) одолел **{l.display_name}** ({fl.title}) за {self.rounds} "
-                f"раунд(а), осталось {max(fw.hp, 0)} HP.")
-        if self.best[0]:
-            text += f"\nЛучший момент: {self.best[1]}"
+            return f"**{self.fa.name}** и **{self.fb.name}**: ничья после {self.rounds}-го раунда."
+        w, l = (self.fa, self.fb) if winner == self.fa.id else (self.fb, self.fa)
+        return won_line(w.name, l.name, self.rounds)
+
+    def how(self, winner: Optional[int]) -> str:
+        """Почему бой кончился именно так."""
+        if winner is None:
+            return ("Оба остались без сил одновременно." if self.fa.hp <= 0 and self.fb.hp <= 0
+                    else "Здоровья у обоих осталось почти поровну.")
+        w, l = (self.fa, self.fb) if winner == self.fa.id else (self.fb, self.fa)
+        if w.hp <= 0:
+            return "Оба остались без сил, всё решил последний удар."
+        if l.hp <= 0:
+            return f"Здоровье {'льва' if l.lion else 'бойца' if w.lion else 'соперника'} упало до нуля."
+        return f"Все {self.rounds} раундов позади, больше здоровья осталось у {'льва' if w.lion else 'победителя'}."
+
+    def end_card(self, winner: Optional[int], art: str = "", verdict: str = "") -> discord.Embed:
+        """Итог боя: кто победил, как, с чем остались оба."""
+        if winner is None:
+            title = "⚔️ Ничья"
+        elif self.lion:
+            title = "🏆 Победа над львом" if winner == self.a.id else "🦁 Лев победил"
+        else:
+            title = "🏆 Победа в дуэли"
+        text = [self.summary(winner), *([f"Решение толпы: {verdict}"] if verdict else [self.how(winner)])]
+        if art in SCENES:
+            text.append(SCENES[art])
+        for f in (self.fa, self.fb):
+            text += ["", f"**{f.name}**", G.bar(f.hp, f.max_hp)]
         if self.feats():
-            text += f"\n{self.feats()}"
-        text += "\nТолпа ревёт: «Ave!»"
-        wins = db.record(w.id)[0]
-        new_title = title_for(wins)
-        if new_title and title_for(wins - 1) != new_title:
-            text += f"\n🎖️ {w.mention} получает титул **{new_title}**!"
-        return text
+            text += ["### Как прошёл бой", *self.feats()]
+        if winner is not None and not self.lion:
+            wins = db.record(winner)[0]
+            if title_for(wins) and title_for(wins - 1) != title_for(wins):
+                text += ["### Новый титул", f"**{self.f[winner].name}**: {title_for(wins)}"]
+        return discord.Embed(title=title, description="\n".join(text),
+                             color=discord.Color.gold() if winner not in (None, LION_ID) else discord.Color.dark_red())
 
 
 class CrowdView(discord.ui.View):
@@ -727,21 +761,21 @@ async def crowd_judgment(client: discord.Client, duel: Duel) -> tuple[Optional[i
         return None, ""
     view = CrowdView(duel)
     embed = discord.Embed(title="⚖️ Суд толпы", color=discord.Color.dark_gold(),
-                          description=f"{duel.fa.title} — **{max(duel.fa.hp, 0)}** HP\n"
-                                      f"{duel.fb.title} — **{max(duel.fb.hp, 0)}** HP\n\n"
-                                      f"Бойцы почти вровень. Кому отдать победу? Решение — <t:{int(time.time()) + CROWD_TIME}:R>.")
+                          description=f"**{duel.fa.name}**\n{G.bar(duel.fa.hp, duel.fa.max_hp)}\n\n"
+                                      f"**{duel.fb.name}**\n{G.bar(duel.fb.hp, duel.fb.max_hp)}\n\n"
+                                      f"Силы почти равны. Кому отдать победу? Решение <t:{int(time.time()) + CROWD_TIME}:R>.")
     try:
         msg = await where.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
     except discord.HTTPException:
         return None, ""
     try:
-        await duel.thread.send(f"⚖️ Бойцы равны — судьбу решает толпа в Арене: {msg.jump_url}")
+        await duel.thread.send(f"⚖️ Силы почти равны. Победителя выбирает толпа в Арене: {msg.jump_url}")
     except discord.HTTPException:
         pass
     await asyncio.sleep(CROWD_TIME)
     view.stop()
     winner, line = view.verdict()
-    embed.description = f"{duel.fa.title} — {max(duel.fa.hp, 0)} HP\n{duel.fb.title} — {max(duel.fb.hp, 0)} HP\n\n{line}"
+    embed.description = embed.description.rsplit("\n\n", 1)[0] + f"\n\n{line}"
     try:
         await msg.edit(embed=embed, view=None)
         from cogs.janitor import later
@@ -892,11 +926,13 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                 duel.fid = await T.open_bets(client, a, b)
             except Exception as e:
                 log.warning("Ставки на бой: %s", e)
-        intro = (f"🦁 Решётка поднимается — на **{a.display_name}** выходит лев!" if b is None
-                 else f"⚔️ **{a.display_name}** против **{b.display_name}**! Да начнётся бой!")
-        await thread.send(intro + "\n⚔️ Удар бьёт 🏹 Пилум · 🏹 Пилум пробивает 🛡️ Щит · 🛡️ Щит блокирует ⚔️ Удар.\n"
-                          "🔥 Блоки и раны копят ярость — на 100 открывается 💥 **Добить** (двойной урон).",
-                          **pic(turn("lion" if b is None else "duel"), thread))
+        lion = b is None
+        intro = (f"## {nick(a)} против {'льва' if lion else nick(b)}\n"
+                 f"Победит тот, у кого после {MAX_ROUNDS} раундов больше здоровья. Упало до нуля: бой окончен сразу.\n"
+                 + ("🛡️ **Щит** отбивает прыжок\n⚔️ **Удар** быстрее лапы\n🏹 **Пилум** достаёт льва в засаде\n" if lion else
+                    "⚔️ **Удар** быстрее пилума\n🏹 **Пилум** пробивает щит\n🛡️ **Щит** отбивает удар\n")
+                 + "💥 **Добить**: двойной урон, когда ярость полная. Она растёт от ран и удачной защиты щитом.")
+        await thread.send(intro, **pic(turn("lion" if lion else "duel"), thread))
         winner, crowd = await duel.run()
         verdict = ""
         if crowd:
@@ -939,9 +975,10 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
         # итог — только в ветке боя (с кнопкой реванша) и строкой в таблице «Последние бои и игры»; карточек в Арене нет
         view = rematch_view(a.id, b.id if b is not None else LION_ID) if tournament_id is None else None
         scene = (None if winner is None else "victory" if b is not None else "lion_win" if winner == a.id else "lion_lose")
-        art = pic(turn(scene), thread) if scene else {}   # ничья — без картинки
-        await thread.send(text + f"\n\n*Ветка закроется через {'минуту' if view else '20 секунд'}.*",
-                          **({"view": view} if view else {}), **art)
+        scene = turn(scene) if scene else ""   # ничья — без картинки
+        end = duel.end_card(winner, scene, verdict)
+        end.set_footer(text=f"Ветка закроется через {'минуту' if view else '20 секунд'}")
+        await thread.send(embed=end, **({"view": view} if view else {}), **(framed(scene, thread, end) if scene else {}))
         if tournament_id is not None:  # итог — в ветку турнира (уберётся после финала)
             t = db.q("SELECT channel_id FROM tournaments WHERE id = ?", (tournament_id,))
             tch = client.get_channel(t[0]["channel_id"]) if t else None
