@@ -44,7 +44,8 @@ SCENES = {
     "self": {"строго вверх": "self", "ныряет в сугроб": "self_slip", "от щита": "self_shield"},
 }
 POINTS = {"hit": 1, "head": 3}
-CHANCES = {"hit": 45, "head": 7, "miss": 23, "dodge": 19, "self": 6}   # в процентах
+CHANCES = {"hit": 60, "head": 10, "miss": 14, "dodge": 12, "self": 4}   # в процентах; было 52% попаданий, Павел мазал 4 раза подряд
+UNLUCKY = 2         # после стольких неудач подряд следующий бросок точно попадает
 MARKS = {"hit": "💥", "head": "🎯", "miss": "💨", "dodge": "🛡️", "self": "🤕"}
 RESULT_WORD = {"hit": "попадание", "head": "в лоб", "miss": "мимо", "dodge": "уворот", "self": "в себя"}
 BAR = 5             # снежинок в полоске у самого меткого
@@ -146,7 +147,11 @@ def name_of(member) -> str:
 
 def throw(a, b, reply_to: Optional[int] = None) -> tuple[str, str]:
     """Бросок: случайный исход → запись в базу. Возвращает (исход, фраза)."""
-    result = random.choices(list(CHANCES), weights=list(CHANCES.values()))[0]
+    odds = CHANCES
+    last = db.q("SELECT result FROM throws WHERE a_id = ? ORDER BY id DESC LIMIT ?", (a.id, UNLUCKY))
+    if len(last) == UNLUCKY and not any(r["result"] in POINTS for r in last):
+        odds = {k: v for k, v in CHANCES.items() if k in POINTS} or CHANCES
+    result = random.choices(list(odds), weights=list(odds.values()))[0]
     phrase = random.choice([p for p in PHRASES[result] if p not in _said] or PHRASES[result])
     _said.append(phrase)
     text = phrase.format(a=f"**{name_of(a)}**", b=f"**{name_of(b)}**")

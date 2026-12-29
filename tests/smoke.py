@@ -1626,6 +1626,10 @@ async def t_snow():
                 assert S.scene() == art, (words, S.scene())
             assert kind == "hit" or len(S.SCENES[kind]) == len(phrases[kind]), kind
         S.PHRASES = phrases
+        S.CHANCES = old[2]
+        assert sum(S.CHANCES.values()) == 100
+        seq = [S.throw(c, a)[0] in S.POINTS for _ in range(600)]   # трёх неудач подряд не бывает
+        assert not all(seq) and all(any(seq[i:i + 3]) for i in range(598))
         S.db.x("DELETE FROM throws WHERE id > ?", (last,))
         S.CHANCES = {"miss": 1}
         assert all((S.ART / f"{k}.jpg").exists() for k in ("start", *S.HIT_SCENES, *S.PHRASES))
