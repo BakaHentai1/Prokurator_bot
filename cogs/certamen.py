@@ -1,6 +1,11 @@
 """Своя игра — Certamen Sapientiae («Состязание мудрецов»). Заменяет «Вопрос дня».
 
-Кнопка «🏛️ Своя игра» на панели Арены Колизея открывает отдельную ветку на одну игру:
+Кнопка «🏛️ Своя игра» на панели Арены Колизея спрашивает: соло или позвать людей (PlayView).
+• Соло — закрытая ветка на одного, без очков в рейтинг и без записи в «Последние бои»; не мешает общей игре.
+• С людьми — общая ветка, позванным приходит упоминание, на сбор 5 минут или кнопка «Начать сейчас».
+В рейтинг идёт только игра, где отвечали хотя бы двое.
+
+Игра:
 правила → 10 вопросов о Древнем Риме (4 лёгких, 4 средних, 2 трудных, разные темы).
 На вопрос — 10 секунд и 4 варианта кнопками (порядок перемешан). Засчитывается только первое
 нажатие игрока, передумать нельзя. Первый верный — 3 очка, остальные верные — 1. Порядок — по времени
@@ -32,7 +37,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
-from cogs.pictures import framed
+from cogs.pictures import framed, pic
 from cogs.util import connect_db, get_thread, SqlMixin
 from cogs.certamen_questions import BANK, CATEGORIES
 
@@ -43,7 +48,10 @@ PLAN = {1: 4, 2: 4, 3: 2}        # сколько вопросов каждой 
 QUESTIONS_PER_GAME = sum(PLAN.values())
 ANSWER_TIME = 10                 # секунд на ответ
 GRACE = 1.0                      # запас на доставку нажатий от Discord
+SOLO_DELAY = 10                  # соло: время прочитать правила
 START_DELAY = 30                 # от правил до первого вопроса
+GATHER_DELAY = 5 * 60            # сбор позванных: столько ждём, если не нажали «Начать сейчас»
+GO_PAUSE = 3                     # после «Начать сейчас»
 PAUSE = 5                        # между вопросами
 ARCHIVE_AFTER = 60               # ветка закрывается через минуту после итогов
 COOLDOWN = 10 * 60               # легионер может начать новую игру через 10 минут после прошлой
@@ -303,9 +311,22 @@ class Game:
         self.options: list[str] = []
         self.correct = -1
         self.stop_note: Optional[str] = None   # задано — игру остановили намеренно
+        self.owner = 0                         # соло: чья игра (в общей — 0)
+        self.delay = START_DELAY
+        self.go = asyncio.Event()              # «Начать сейчас»
+        self.rules_msg = None
 
 
-GAME: Optional[Game] = None
+GAME: Optional[Game] = None      # общая игра, одна на сервер
+SOLO: dict[int, Game] = {}       # соло-игры: номер игры → игра
+
+
+def game(sid: int) -> Optional[Game]:
+    return GAME if GAME is not None and GAME.sid == sid else SOLO.get(sid)
+
+
+def is_solo(sid: int) -> bool:
+    return db.meta(f"solo:{sid}") is not None
 
 
 class AnswerButton(discord.ui.DynamicItem[discord.ui.Button],
@@ -343,11 +364,14 @@ def answer_view(g: "Game", closed: bool = False) -> discord.ui.View:
 
 async def click(interaction: discord.Interaction, sid: int, idx: int, opt: int) -> None:
     """Нажатие варианта: только первое нажатие игрока и только пока идут 10 секунд."""
-    g = GAME
-    if g is None or g.sid != sid or g.q_index != idx or not g.accepting or interaction.created_at > g.deadline:
+    g = game(sid)
+    if g is None or g.q_index != idx or not g.accepting or interaction.created_at > g.deadline:
         await interaction.response.send_message("⌛ Время на этот вопрос вышло.", ephemeral=True)
         return
     uid = interaction.user.id
+    if g.owner and uid != g.owner:
+        await interaction.response.send_message("Это чужая соло-игра.", ephemeral=True)
+        return
     if uid in g.inbox:
         await interaction.response.send_message(f"Ответ уже принят: **{g.options[g.inbox[uid][2]]}**",
                                                 ephemeral=True)
@@ -366,20 +390,53 @@ def roman(n: int) -> str:
     return out
 
 
-def rules_embed(sid: int, starter_id: int, start_ts: int) -> discord.Embed:
+def rules_embed(sid: int, starter_id: int, start_ts: int, solo: bool = False) -> discord.Embed:
+    how = ("🧠 Это соло-игра для тренировки: в рейтинг она не идёт." if solo else
+           "🥇 Первый верный ответ — **3 очка**, остальные верные — **1**.\n"
+           "🧠 Очки идут в «Рейтинг знатоков», если отвечали хотя бы двое.")
     e = discord.Embed(
-        title=f"🏛️ CERTAMEN SAPIENTIAE · №{sid}",
+        title="🏛️ Своя игра · соло" if solo else f"🏛️ CERTAMEN SAPIENTIAE · №{sid}",
         description=(
             "*Состязание мудрецов о Древнем Риме.*\n\n"
             f"📜 **{QUESTIONS_PER_GAME} вопросов**, на каждый — **{ANSWER_TIME} секунд**.\n"
             "🔘 Под вопросом — 4 варианта. Жмите кнопку: засчитывается только **первое** нажатие.\n"
-            "🥇 Первый верный ответ — **3 очка**, остальные верные — **1**.\n"
-            "🧠 Очки идут в «Рейтинг знатоков» в Арене Колизея.\n\n"
-            f"⏳ Первый вопрос — <t:{start_ts}:R>."),
+            f"{how}\n\n⏳ Первый вопрос — <t:{start_ts}:R>."),
         color=BRONZE)
     e.set_footer(text="Alea iacta est")
-    e.add_field(name="Начал", value=f"<@{starter_id}>", inline=True)
+    if not solo:
+        e.add_field(name="Начал", value=f"<@{starter_id}>", inline=True)
     return e
+
+
+class GoButton(discord.ui.DynamicItem[discord.ui.Button], template=r"certgo:(?P<sid>[0-9]+)"):
+    """Под правилами игры с позванными: не ждать все пять минут. Жмёт тот, кто позвал."""
+
+    def __init__(self, sid: int) -> None:
+        super().__init__(discord.ui.Button(label="Начать сейчас", emoji="▶️", style=discord.ButtonStyle.primary,
+                                           custom_id=f"certgo:{sid}"))
+        self.sid = sid
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match, /):
+        return cls(int(match["sid"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        g, s = game(self.sid), db.session(self.sid)
+        if g is None or g.q_index >= 0 or g.go.is_set():
+            await interaction.response.send_message("Игра уже началась или закончилась.", ephemeral=True)
+            return
+        if interaction.user.id != s["started_by"] and not can_manage(interaction.user):
+            await interaction.response.send_message("Начать может тот, кто позвал на игру.", ephemeral=True)
+            return
+        g.go.set()
+        await interaction.response.edit_message(
+            embed=rules_embed(self.sid, s["started_by"], int(time.time()) + GO_PAUSE), view=None)
+
+
+def go_view(sid: int) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(GoButton(sid))
+    return view
 
 
 def question_embed(i: int, total: int, q: dict, end_ts: int) -> discord.Embed:
@@ -397,6 +454,11 @@ def board(sid: int, limit: int = 5) -> str:
 
 def result_embed(q: dict, results: list[dict], sid: int) -> discord.Embed:
     right = [r for r in results if r["correct"]]
+    if is_solo(sid):
+        n = db.q("SELECT COALESCE(SUM(correct), 0) AS n FROM answers WHERE session_id = ?", (sid,))[0]["n"]
+        verdict = "🎯 В точку!" if right else "💨 Мимо." if results else "⌛ Время вышло."
+        return discord.Embed(description=f"{verdict} Верно: **{q['answer']}**\n\n📊 Верных ответов: {n}",
+                             color=discord.Color.dark_green() if right else discord.Color.dark_grey())
     lines = [f"✅ Верно: **{q['answer']}**"]
     if right:
         lines.append(f"🥇 <@{right[0]['user_id']}> — **+3**")
@@ -455,7 +517,18 @@ async def run_game(client: discord.Client, g: Game, start: int = 0) -> None:
     s = db.session(g.sid)
     qids = json.loads(s["qids"])
     try:
-        await asyncio.sleep(START_DELAY if start == 0 else PAUSE)
+        if start == 0:
+            try:
+                await asyncio.wait_for(g.go.wait(), g.delay)
+                await asyncio.sleep(GO_PAUSE)
+            except asyncio.TimeoutError:
+                if g.rules_msg is not None and g.delay == GATHER_DELAY:   # кнопка «Начать сейчас» больше не нужна
+                    try:
+                        await g.rules_msg.edit(view=None)
+                    except discord.HTTPException:
+                        pass
+        else:
+            await asyncio.sleep(PAUSE)
         for i in range(start, len(qids)):
             q = db.question(qids[i])
             if q is None:                       # вопрос удалили из базы прямо во время игры
@@ -497,22 +570,38 @@ async def finish(client: discord.Client, sid: int, status: str, note: str = "") 
             "SUM(CASE WHEN correct = 1 THEN COALESCE(ms, 0) ELSE 0 END) AS ms "
             "FROM answers WHERE session_id = ? GROUP BY user_id", (sid,)))
         counted = status == "done" or (status == "interrupted" and s["q_done"] >= MIN_FOR_WIN)
-        winner = rows[0] if rows and rows[0]["points"] > 0 and counted else None
+        solo = is_solo(sid)
+        winner = rows[0] if rows and rows[0]["points"] > 0 and counted and not solo else None
+        rated = len(rows) > 1   # один отвечающий забирал бы по 3 очка за каждый вопрос
         with db.conn:
-            for place, r in enumerate(rows, 1):
+            for place, r in enumerate(rows if rated else [], 1):
                 db.conn.execute(
                     "INSERT OR REPLACE INTO participants VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (sid, r["user_id"], r["points"], r["correct"], r["firsts"], r["ms"], place,
                      int(winner is not None and r is winner)))
             db.conn.execute("UPDATE sessions SET status = ?, ended_at = ?, winner_id = ?, note = ? WHERE id = ?",
                             (status, int(time.time()), winner["user_id"] if winner else None, note, sid))
-        db.set_meta("last_end", str(int(time.time())))
+        if not solo:
+            db.set_meta("last_end", str(int(time.time())))
     if GAME is not None and GAME.sid == sid:
         GAME.accepting = False
         GAME = None
+    if (g := SOLO.pop(sid, None)) is not None:
+        g.accepting = False
     s = db.session(sid)
     await publish(client, s, rows, winner)
     return s
+
+
+def solo_embed(s: dict, rows: list[dict]) -> discord.Embed:
+    n = rows[0]["correct"] if rows else 0
+    word = ("Рим гордится!" if n >= 9 else "Достойно Сената." if n >= 6 else "Неплохо, но библиотека ждёт." if n >= 3
+            else "Лев знает о Риме больше.")
+    e = discord.Embed(title="🏛️ Соло-игра окончена", color=BRONZE,
+                      description=f"Верных ответов: **{n} из {s['q_done']}**. {word}\n\n*Ветка исчезнет через минуту.*")
+    if s["status"] != "done":
+        e.set_footer(text=f"Игра {STATUS.get(s['status'], s['status'])}: {s['note'] or 'без причины'}")
+    return e
 
 
 def results_embed(s: dict, rows: list[dict], winner: Optional[dict]) -> discord.Embed:
@@ -530,14 +619,26 @@ def results_embed(s: dict, rows: list[dict], winner: Optional[dict]) -> discord.
         why = "игра прервана слишком рано" if s["status"] != "done" and rows else "верных ответов не было"
         e.add_field(name="👑 Победитель", value=f"не определён — {why}", inline=False)
     note = f" · {s['note']}" if s.get("note") else ""
+    if len(rows) == 1:
+        note += " · отвечал один, в рейтинг не идёт"
     e.set_footer(text=f"Сыграно вопросов: {s['q_done']} · {STATUS.get(s['status'], s['status'])}{note}")
     return e
 
 
 async def publish(client: discord.Client, s: dict, rows: list[dict], winner: Optional[dict]) -> None:
     from cogs import colosseum
-    embed = results_embed(s, rows, winner)
     thread = await get_thread(client, s["thread_id"])
+    if is_solo(s["id"]):   # только в свою ветку; потом она удаляется, как ветка дуэли
+        if thread is not None:
+            embed = solo_embed(s, rows)
+            art = framed("champion", thread, embed) if rows and rows[0]["correct"] >= 9 else {}
+            try:
+                await thread.send(embed=embed, **art)
+            except discord.HTTPException as e:
+                log.warning("Итог соло-игры №%s: %s", s["id"], e)
+            asyncio.create_task(colosseum.close_thread(thread, ARCHIVE_AFTER))
+        return
+    embed = results_embed(s, rows, winner)
     if thread is not None:
         try:
             art = framed("champion", thread, embed) if winner else {}
@@ -592,57 +693,105 @@ def missing_perms(channel) -> list[str]:
     return [text for flag, text in NEED.items() if not getattr(perms, flag, True)]
 
 
-def running() -> list[dict]:
-    return db.q("SELECT * FROM sessions WHERE status = 'running' ORDER BY id")
+def running(solo: Optional[bool] = None) -> list[dict]:
+    """Незаконченные игры: все, только соло или только общие."""
+    rows = db.q("SELECT * FROM sessions WHERE status = 'running' ORDER BY id")
+    return [r for r in rows if solo is None or is_solo(r["id"]) == solo]
 
 
-async def start_game(client: discord.Client, user: discord.abc.User, privileged: bool = False):
-    """Возвращает (ветка, None) или (None, текст ошибки)."""
+async def new_session(channel, user, solo: bool) -> tuple[Optional[int], Optional[str]]:
+    """Запись об игре с выбранными вопросами: (номер, None) или (None, текст ошибки)."""
+    qids = pick_questions()
+    if len(qids) < QUESTIONS_PER_GAME:
+        return None, f"⚠️ В банке мало вопросов ({len(qids)}). Нужно хотя бы {QUESTIONS_PER_GAME}."
+    now = int(time.time())
+    with db.conn:
+        sid = db.conn.execute("INSERT INTO sessions (status, channel_id, started_by, started_at, qids) VALUES "
+                              "('running', ?, ?, ?, ?)", (channel.id, user.id, now, json.dumps(qids))).lastrowid
+        if solo:
+            db.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"solo:{sid}", str(user.id)))
+        db.conn.executemany("UPDATE questions SET uses = uses + 1, last_used = ? WHERE id = ?",
+                            [(now, i) for i in qids])
+    return sid, None
+
+
+def failed(sid: int, e: Exception) -> tuple[None, str]:
+    db.x("UPDATE sessions SET status = 'aborted', note = ?, ended_at = ? WHERE id = ?",
+         (f"ветка не создана: {e}"[:200], int(time.time()), sid))
+    return None, f"⚠️ Не удалось открыть ветку игры: {e}"
+
+
+async def start_solo(client: discord.Client, user: discord.Member):
+    """Соло: закрытая ветка на одного. Возвращает (ветка, None) или (None, текст ошибки)."""
+    from cogs import colosseum
+    async with START_LOCK:
+        mine = next((s for s in running(solo=True) if s["started_by"] == user.id), None)
+        if mine is not None:
+            return None, f"⏳ Твоя соло-игра уже идёт: <#{mine['thread_id']}>."
+        channel = colosseum.colosseum_channel(client)
+        if channel is None:
+            return None, "Канал Колизея не известен."
+        sid, err = await new_session(channel, user, solo=True)
+        if err:
+            return None, err
+        try:
+            thread = await colosseum.make_thread(channel, user, None, f"🏛️ Своя игра: {user.display_name}")
+            db.x("UPDATE sessions SET thread_id = ? WHERE id = ?", (thread.id, sid))
+            await thread.send(embed=rules_embed(sid, user.id, int(time.time()) + SOLO_DELAY, solo=True),
+                              **pic("quiz", thread))
+        except discord.HTTPException as e:
+            return failed(sid, e)
+        g = SOLO[sid] = Game(sid, thread)
+        g.owner, g.delay = user.id, SOLO_DELAY
+        g.task = asyncio.create_task(run_game(client, g, 0))
+    return thread, None
+
+
+async def start_game(client: discord.Client, user: discord.abc.User, privileged: bool = False, invited=()):
+    """Общая игра. invited — кого позвать: им упоминание в ветке и время на сбор.
+    Возвращает (ветка, None) или (None, текст ошибки)."""
     global GAME
     from cogs import colosseum
     async with START_LOCK:
-        live = running()
+        live = running(solo=False)
         if GAME is not None or live:
             tid = GAME.thread.id if GAME is not None else live[0]["thread_id"]
-            return None, f"⏳ Игра уже идёт: <#{tid}>. Дождитесь итогов."
+            return None, f"⏳ Игра уже идёт: <#{tid}>. Можно зайти в неё или сыграть соло."
         last = int(db.meta("last_end") or 0)
         if not privileged and time.time() - last < COOLDOWN:
-            return None, f"⏳ Следующая игра — <t:{last + COOLDOWN}:R>."
+            return None, f"⏳ Следующая общая игра — <t:{last + COOLDOWN}:R>. Соло можно сыграть сейчас."
         channel = colosseum.colosseum_channel(client)
         if channel is None:
             return None, "Канал Колизея не известен — командование: `/колизей`."
         miss = missing_perms(channel)
         if miss:
             return None, "⚠️ У бота нет прав в Колизее: " + ", ".join(miss) + "."
-        qids = pick_questions()
-        if len(qids) < QUESTIONS_PER_GAME:
-            return None, f"⚠️ В банке мало вопросов ({len(qids)}). Нужно хотя бы {QUESTIONS_PER_GAME}."
-        now = int(time.time())
-        sid = db.x("INSERT INTO sessions (status, channel_id, started_by, started_at, qids) VALUES "
-                   "('running', ?, ?, ?, ?)", (channel.id, user.id, now, json.dumps(qids)))
-        with db.conn:
-            db.conn.executemany("UPDATE questions SET uses = uses + 1, last_used = ? WHERE id = ?",
-                                [(now, i) for i in qids])
+        sid, err = await new_session(channel, user, solo=False)
+        if err:
+            return None, err
+        delay = GATHER_DELAY if invited else START_DELAY
+        start_ts = int(time.time()) + delay
         try:
             thread = await channel.create_thread(name=f"🏛️ Certamen Sapientiae №{sid}",
                                                  type=discord.ChannelType.public_thread,
                                                  auto_archive_duration=60, reason="Своя игра")
             db.x("UPDATE sessions SET thread_id = ? WHERE id = ?", (thread.id, sid))
-            rules = rules_embed(sid, user.id, now + START_DELAY)
-            await thread.send(embed=rules, **framed("quiz", thread, rules),
-                              allowed_mentions=discord.AllowedMentions.none())
+            kw = {"allowed_mentions": discord.AllowedMentions.none()}
+            if invited:
+                kw = {"content": " ".join(m.mention for m in invited) + f", <@{user.id}> зовёт на Свою игру!",
+                      "view": go_view(sid), "allowed_mentions": discord.AllowedMentions(users=list(invited))}
+            rules = await thread.send(embed=rules_embed(sid, user.id, start_ts), **pic("quiz", thread), **kw)
         except discord.HTTPException as e:
-            db.x("UPDATE sessions SET status = 'aborted', note = ?, ended_at = ? WHERE id = ?",
-                 (f"ветка не создана: {e}"[:200], now, sid))
-            return None, f"⚠️ Не удалось открыть ветку игры: {e}"
+            return failed(sid, e)
         GAME = Game(sid, thread)
+        GAME.delay, GAME.rules_msg = delay, rules
         GAME.task = asyncio.create_task(run_game(client, GAME, 0))
     try:  # анонс в Арене — удаляется, когда появятся итоги
         where = await colosseum.arena_out(client)
         if where is not None and where.id != thread.id:
             msg = await where.send(embed=discord.Embed(
                 title=f"🏛️ Своя игра №{sid} начинается", color=BRONZE,
-                description=f"{thread.mention} · первый вопрос <t:{now + START_DELAY}:R>\nНачал: <@{user.id}>"),
+                description=f"{thread.mention} · первый вопрос <t:{start_ts}:R>\nНачал: <@{user.id}>"),
                 allowed_mentions=discord.AllowedMentions.none())
             db.x("UPDATE sessions SET announce_ch = ?, announce_id = ? WHERE id = ?", (where.id, msg.id, sid))
     except Exception as e:
@@ -650,9 +799,49 @@ async def start_game(client: discord.Client, user: discord.abc.User, privileged:
     return thread, None
 
 
+class PlayView(discord.ui.View):
+    """Скрытое окно по кнопке «Своя игра»: соло или позвать людей."""
+
+    def __init__(self) -> None:
+        super().__init__(timeout=600)
+        self.done = False
+
+    async def open(self, interaction: discord.Interaction, start) -> None:
+        if self.done:
+            return
+        self.done = True
+        self.stop()
+        await interaction.response.edit_message(content="⏳ Открываю ветку игры…", view=None)
+        thread, err = await start()
+        if err:   # окно остаётся: можно выбрать другое
+            await interaction.edit_original_response(content=f"{err}\n\n{PLAY_TEXT}", view=PlayView())
+        else:
+            await interaction.edit_original_response(content=f"🏛️ Игра открыта: {thread.mention}")
+
+    @discord.ui.button(label="Соло", emoji="👤", style=discord.ButtonStyle.primary, row=0)
+    async def solo(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.open(interaction, lambda: start_solo(interaction.client, interaction.user))
+
+    @discord.ui.select(cls=discord.ui.UserSelect, placeholder="Кого позвать на игру?", min_values=1, max_values=10, row=1)
+    async def call(self, interaction: discord.Interaction, select: discord.ui.UserSelect) -> None:
+        from cogs import colosseum
+        people = [m for m in select.values if m.id != interaction.user.id and not m.bot and colosseum.is_fighter(m)]
+        if not people:
+            await interaction.response.edit_message(content="Позвать можно легионеров, союзников и гладиаторов. "
+                                                            "Выбери кого-нибудь ещё.", view=PlayView())
+            return
+        await self.open(interaction, lambda: start_game(interaction.client, interaction.user, invited=people,
+                                                        privileged=can_manage(interaction.user)))
+
+
+PLAY_TEXT = ("🏛️ **Своя игра:** 10 вопросов о Древнем Риме.\n"
+             "**Соло** — играешь один, для тренировки, в рейтинг не идёт.\n"
+             "**С кем-то** — выбери людей в списке. На сбор 5 минут, начать можно раньше.")
+
+
 async def stop_game(client: discord.Client, by: discord.abc.User) -> str:
     g = GAME
-    live = running()
+    live = running(solo=False)
     if g is None and not live:
         return "Сейчас игры нет."
     note = f"остановил {getattr(by, 'display_name', by)}"
@@ -663,7 +852,7 @@ async def stop_game(client: discord.Client, by: discord.abc.User) -> str:
             await asyncio.wait_for(asyncio.shield(g.task), 15)
         except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
             pass
-    for s in running():
+    for s in running(solo=False):
         await finish(client, s["id"], "aborted", note)
     return "⛔ Игра остановлена. Набранные очки сохранены, победа не засчитана."
 
@@ -672,18 +861,23 @@ async def recover(client: discord.Client) -> None:
     """После перезапуска: свежая игра продолжается, старая или без ветки — закрывается с итогами."""
     global GAME
     for s in running():
-        if GAME is not None and GAME.sid == s["id"]:   # уже идёт
+        if game(s["id"]) is not None:   # уже идёт
             continue
         thread = await get_thread(client, s["thread_id"], unarchive=True)
         fresh = time.time() - (s["started_at"] or 0) < RESUME_WINDOW
-        if thread is not None and fresh and GAME is None:
-            GAME = Game(s["id"], thread)
+        solo = is_solo(s["id"])
+        if thread is not None and fresh and (solo or GAME is None):
+            g = Game(s["id"], thread)
+            if solo:
+                SOLO[g.sid], g.owner = g, s["started_by"]
+            else:
+                GAME = g
             try:
                 await thread.send(f"⚙️ Прокуратор вернулся на пост. Продолжаем с вопроса "
                                   f"**{roman(s['q_done'] + 1)}** через {PAUSE} с.")
             except discord.HTTPException:
                 pass
-            GAME.task = asyncio.create_task(run_game(client, GAME, s["q_done"]))
+            g.task = asyncio.create_task(run_game(client, g, s["q_done"]))
         else:
             await finish(client, s["id"], "interrupted", "прервана перезапуском бота")
 
@@ -845,10 +1039,10 @@ class Certamen(commands.GroupCog, group_name="своя_игра",
 
     @commands.Cog.listener()
     async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
-        g = GAME
-        if g is not None and payload.thread_id == g.thread.id and g.task is not None:
-            g.stop_note = "ветка удалена"
-            g.task.cancel()
+        for g in [g for g in (GAME, *SOLO.values()) if g is not None]:
+            if payload.thread_id == g.thread.id and g.task is not None:
+                g.stop_note = "ветка удалена"
+                g.task.cancel()
 
     @app_commands.command(name="старт", description="Начать игру сейчас (без ожидания)")
     async def start_cmd(self, interaction: discord.Interaction) -> None:
@@ -938,5 +1132,5 @@ class Certamen(commands.GroupCog, group_name="своя_игра",
 async def setup(bot: commands.Bot) -> None:
     global db
     db = DB(DB_PATH)
-    bot.add_dynamic_items(AnswerButton)
+    bot.add_dynamic_items(AnswerButton, GoButton)
     await bot.add_cog(Certamen(bot))

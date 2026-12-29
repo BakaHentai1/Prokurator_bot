@@ -979,7 +979,7 @@ async def t_cert_game():
         assert not any(e[0] == "send" and "Своя игра №" in e[2] and "итоги" in e[2] for e in F.log)  # без карточки
         assert "ЗНАТОКОВ" in C.rating_page("scholars", types.SimpleNamespace(id=1)).title
         _, err3 = await CE.start_game(cl, types.SimpleNamespace(id=5))
-        assert err3 and "Следующая игра" in err3
+        assert err3 and "Следующая общая игра" in err3
         assert CE.db.q("SELECT COUNT(*) AS n FROM questions WHERE uses = 1")[0]["n"] == 10
     finally:
         CE.START_DELAY, CE.ANSWER_TIME, CE.GRACE, CE.PAUSE, CE.ARCHIVE_AFTER = old
@@ -999,12 +999,14 @@ async def t_cert_recover():
         a = CE.db.x("INSERT INTO sessions (status, thread_id, qids, q_done, started_at) VALUES "
                     "('running', 424242, ?, 3, ?)", (q, int(_t.time())))
         CE.db.x("INSERT INTO answers (session_id, q_index, user_id, correct, points, ms) VALUES (?, 0, 7, 1, 3, 100)", (a,))
+        CE.db.x("INSERT INTO answers (session_id, q_index, user_id, correct, points, ms) VALUES (?, 0, 9, 0, 0, 100)", (a,))
         # ветка жива, все вопросы уже сыграны — доигрывается и засчитывается
         th = F.Thread("игра", Text("колизей"))
         F.chans[th.id] = th
         b = CE.db.x("INSERT INTO sessions (status, thread_id, qids, q_done, started_at) VALUES "
                     "('running', ?, ?, 10, ?)", (th.id, q, int(_t.time())))
         CE.db.x("INSERT INTO answers (session_id, q_index, user_id, correct, points, ms) VALUES (?, 1, 8, 1, 3, 50)", (b,))
+        CE.db.x("INSERT INTO answers (session_id, q_index, user_id, correct, points, ms) VALUES (?, 1, 9, 0, 0, 50)", (b,))
         await CE.recover(cl)
         await CE.recover(cl)  # повторный вызов ничего не ломает
         for _ in range(50):
@@ -1020,6 +1022,62 @@ async def t_cert_recover():
         assert [(r["user_id"], r["points"]) for r in CE.standings()][:2] == [(7, 8), (8, 3)]
     finally:
         CE.PAUSE, CE.ARCHIVE_AFTER = old
+
+
+@check("Своя игра: соло без рейтинга, чужой не отвечает; позванным один пинг и «Начать сейчас»; один игрок — без очков")
+async def t_cert_solo():
+    from datetime import datetime, timezone
+    names = ("START_DELAY", "SOLO_DELAY", "GO_PAUSE", "ANSWER_TIME", "GRACE", "PAUSE", "ARCHIVE_AFTER")
+    old = {k: getattr(CE, k) for k in names}
+    for k, v in zip(names, (0, 0, 0, 0.1, 0.02, 0, 0)):
+        setattr(CE, k, v)
+    col = Text("колизей")
+    F.chans[col.id] = col
+    C.db.set_meta("channel_id", str(col.id))
+    F.Msg.created_at = property(lambda m: datetime.now(timezone.utc))
+    before = CE.standings()
+    n = 10 ** 9
+
+    async def play(find, uid, seen):
+        nonlocal n
+        while (g := find()) is not None:
+            if g.accepting and g.q_index not in seen:
+                seen.add(g.q_index)
+                for u in (99, uid) if g.owner else (uid,):
+                    n += 1
+                    await CE.click(types.SimpleNamespace(user=types.SimpleNamespace(id=u), id=n, response=Resp(),
+                                                         created_at=datetime.now(timezone.utc)), g.sid, g.q_index, g.correct)
+                    assert (u in g.inbox) == (u == uid)
+            await asyncio.sleep(0.005)
+    try:
+        cl, me = F.client(), types.SimpleNamespace(id=61, display_name="Соло", mention="<@61>")
+        CE.db.set_meta("last_end", "0")
+        thread, err = await CE.start_solo(cl, me)
+        assert err is None, err
+        _, again = await CE.start_solo(cl, me)
+        assert again and "уже идёт" in again
+        sid = next(iter(CE.SOLO))
+        pal = types.SimpleNamespace(id=62, display_name="Друг", mention="<@62>")
+        F.log.clear()
+        pub, err = await CE.start_game(cl, me, invited=[pal])     # соло общей игре не мешает
+        assert err is None, err
+        assert sum(e[0] == "send" and "<@62>" in str(e) for e in F.log) == 1, F.log
+        assert CE.GAME.delay == CE.GATHER_DELAY and not CE.GAME.go.is_set()
+        gsid = CE.GAME.sid
+        await play(lambda: CE.SOLO.get(sid), 61, set())
+        assert CE.db.session(sid)["status"] == "done" and CE.db.session(sid)["winner_id"] is None
+        assert CE.db.meta("last_end") == "0", "соло не должно задерживать общую игру"
+        assert CE.GAME is not None and CE.GAME.q_index == -1, "сбор ещё идёт"
+        CE.GAME.go.set()
+        seen = set()
+        await play(lambda: CE.GAME, 62, seen)
+        assert len(seen) == 10 and CE.db.session(gsid)["status"] == "done"
+        assert CE.standings() == before, "один отвечающий рейтинг не меняет"
+        await asyncio.sleep(0.05)
+    finally:
+        for k, v in old.items():
+            setattr(CE, k, v)
+        del F.Msg.created_at
 
 
 @check("Колизей: классы, ярость и добивание, сеть, криты/увороты, лев, суд толпы")

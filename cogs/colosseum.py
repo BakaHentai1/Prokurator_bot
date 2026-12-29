@@ -1120,7 +1120,7 @@ def top_embed(viewer: Optional[discord.abc.User] = None) -> discord.Embed:
     return e
 
 
-RATINGS_TTL = 120   # секунд висит скрытое окно рейтингов после последнего нажатия
+RATINGS_TTL = 120   # секунд висит скрытое окно («Рейтинги», «Своя игра») после последнего нажатия
 
 
 def rating_page(page: str, viewer: discord.abc.User) -> discord.Embed:
@@ -1596,11 +1596,9 @@ class ColosseumPanel(discord.ui.View):
             await say(interaction, "⛔ Состязаться могут легионеры.")
             return
         from cogs import certamen
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        thread, err = await certamen.start_game(interaction.client, interaction.user,
-                                                privileged=can_create(interaction.user))
-        await say(interaction, err or f"🏛️ Игра открыта: {thread.mention} — первый вопрос через "
-                                      f"{certamen.START_DELAY} с.")
+        from cogs.janitor import forget_later
+        res = await interaction.response.send_message(certamen.PLAY_TEXT, view=certamen.PlayView(), ephemeral=True)
+        forget_later(interaction, ttl=RATINGS_TTL, message_id=getattr(res, "message_id", None))
 
     @discord.ui.button(label="Рейтинги", emoji="🏆", style=discord.ButtonStyle.secondary, custom_id="col:ratings")
     async def ratings(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -1643,7 +1641,7 @@ def panel_embed() -> discord.Embed:
         title="🏟️ КОЛИЗЕЙ",
         description="**Дуэль.** Вызови любого и сразись один на один.\n"
                     "**Бой со львом.** Победишь зверя, получишь роль «Гладиатор».\n"
-                    "**Своя игра.** 10 вопросов о Древнем Риме, кто быстрее ответит.",
+                    "**Своя игра.** 10 вопросов о Древнем Риме, соло или с друзьями.",
         color=discord.Color.dark_red(),
     )
 
