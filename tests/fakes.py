@@ -4,7 +4,7 @@ log=[]
 class Msg:
     _n=100
     def __init__(s, ch, content=None, embed=None, view=None):
-        Msg._n+=1; s.id=Msg._n; s.channel=ch; s.content=content; s.embed=embed
+        Msg._n+=1; s.id=Msg._n; s.channel=ch; s.content=content; s.embed=embed; s.view=view
         s.author=types.SimpleNamespace(id=999); s.type=discord.MessageType.default; s.components=[]
     async def pin(s, reason=None): log.append(("pin", s.channel.name, s.id))
     async def delete(s): log.append(("del", s.channel.name, s.id))

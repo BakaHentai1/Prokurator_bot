@@ -2,7 +2,8 @@
 
 Одна доска в ветке «Арена Колизея»: «Бросить снежок» (раз в 5 минут) и «Ответить» — тому, кто в тебя попал.
 Ответ времени не ждёт, но на каждое попадание он один, и на сам ответ ответить нельзя: иначе двое
-перекидывались бы без конца. Попал +1, прямо в лоб +3. Доска правится на месте, пингов и новых сообщений нет.
+перекидывались бы без конца. Попал +1, прямо в лоб +3. Доска правится на месте.
+Попали — человека тегаем в той же ветке, через 10 минут тег удаляется (Павел, 2026-12-30). За промахи не тегаем.
 Сверху картинка: сцена по исходу последнего броска (assets/newyear/snow, «start» — пока не бросали).
 14 января бот пишет в канал Колизея, кто самый меткий, и убирает доску. Броски остаются в data/snow.db.
 """
@@ -28,6 +29,7 @@ log = logging.getLogger("snow")
 
 DB_PATH: Path = config.DATA_DIR / "snow.db"
 COOLDOWN = 5 * 60
+TAG_TTL = 10 * 60   # сколько висит тег того, в кого попали
 ART = Path(__file__).resolve().parent.parent / "assets" / "newyear" / "snow"
 EDIT_PAUSE = 2      # секунд между правками доски, когда бросают сразу несколько человек
 POINTS = {"hit": 1, "head": 3}
@@ -330,6 +332,31 @@ def wait_text(uid: int) -> Optional[str]:
     return f"Лепишь новый снежок. Следующий бросок <t:{at}:R>." if at > time.time() else None
 
 
+async def tell(client: discord.Client, target, result: str, text: str, answer: bool = False) -> None:
+    """Тегнуть того, в кого попали. На человека — один тег: новый заменяет прежний."""
+    if result not in POINTS:
+        return
+    from cogs.janitor import later
+    thread = await get_thread(client, C.db.meta("arena_thread"), unarchive=True)
+    if thread is None:
+        return
+    view = SnowPanel()
+    view.remove_item(view.throw_btn)
+    kw = {} if answer else {"view": view}   # на ответный снежок ответить нельзя
+    try:
+        msg = await thread.send(f"❄️ <@{target.id}>, в тебя {'бросили в ответ' if answer else 'попали'}! {text}", silent=False,
+                                allowed_mentions=discord.AllowedMentions(users=[target]), **kw)
+        later(msg, TAG_TTL)
+        old = db.meta(f"tag:{target.id}")
+        db.set_meta(f"tag:{target.id}", str(msg.id))
+        if old:
+            await thread.get_partial_message(int(old)).delete()
+    except discord.NotFound:
+        pass   # прежний тег уже удалён по сроку
+    except discord.HTTPException as e:
+        log.warning("Тег о снежке: %s", e)
+
+
 class TargetView(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=120)
@@ -346,10 +373,13 @@ class TargetView(discord.ui.View):
                 await interaction.response.edit_message(content=again, view=TargetView())
                 return
             result, text = throw(me, target)
-            stop = f"{text}\n{RESULT_NOTE[result]}."
+            self.stop()
+            await interaction.response.edit_message(content=f"{text}\n{RESULT_NOTE[result]}.", view=None)
+            await tell(interaction.client, target, result, text)
+            await refresh(interaction.client)
+            return
         self.stop()
         await interaction.response.edit_message(content=stop, view=None)
-        await refresh(interaction.client)
 
 
 class SnowPanel(discord.ui.View):
@@ -376,6 +406,7 @@ class SnowPanel(discord.ui.View):
             if enemy is not None:   # ушедших с сервера пропускаем
                 result, text = throw(me, enemy, reply_to=hit["id"])
                 await C.say(interaction, f"{text}\n{RESULT_NOTE[result]}.")
+                await tell(interaction.client, enemy, result, text, answer=True)
                 await refresh(interaction.client)
                 return
         await C.say(interaction, "Отвечать некому: новых попаданий в тебя нет. На ответный снежок ответить нельзя, "

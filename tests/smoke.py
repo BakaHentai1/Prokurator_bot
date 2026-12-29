@@ -1541,6 +1541,7 @@ async def t_holiday():
 @check("Снежки: бросок раз в 5 минут, один ответ на попадание, доска одна, итог один раз и доска убрана")
 async def t_snow():
     import cogs.snow as S
+    import cogs.janitor as S_J
 
     class Member:
         bot = False
@@ -1583,6 +1584,9 @@ async def t_snow():
         assert "себя" in out[-1][0] and out[-1][1] is not None
         await throw_at(a, b)
         assert "+3 очка" in out[-1][0] and out[-1][1] is None and r"Марк\_" in out[-1][0]
+        tags = lambda uid: [m for m in arena.msgs if f"<@{uid}>" in (m.content or "")]
+        assert len(tags(2)) == 1 and tags(2)[0].view is not None and not tags(1), "тег тому, в кого попали"
+        assert any(i[1] == tags(2)[0].id for i in S_J._load()), "тег не поставлен на удаление"
         await throw_at(a, c)
         assert "Следующий бросок" in out[-1][0]          # пять минут не прошли
         panel = S.SnowPanel()
@@ -1598,10 +1602,18 @@ async def t_snow():
         for kind in S.PHRASES:
             S.CHANCES = {kind: 1}
             assert "{" not in S.throw(c, a)[1]
-        assert len(arena.msgs) == 1                      # доска правится, новых сообщений нет
-        assert len(S.board_embeds(guild)[1].description) < 4096
-        assert all((S.ART / f"{k}.jpg").exists() for k in ("start", *S.PHRASES)) and S.scene() == kind
+        assert len(tags(1)) == 1 and "в ответ" in tags(1)[0].content and len(tags(3)) == 1
+        S.CHANCES = {"miss": 1}
+        await throw_at(Member(4, "Тит"), a)              # промах — без тега
+        assert "Мимо" in out[-1][0] and len(tags(1)) == 1
         F.log.clear()
+        await S.tell(client, a, "hit", "ещё раз")        # второй тег заменяет первый
+        assert [x[0] for x in F.log] == ["send", "del"] and "ещё раз" in tags(1)[-1].content
+        assert len(S.board_embeds(guild)[1].description) < 4096
+        assert all((S.ART / f"{k}.jpg").exists() for k in ("start", *S.PHRASES)) and S.scene() == "miss"
+        await S.refresh(client)
+        F.log.clear()
+        S.throw(c, a)
         await S.refresh(client)
         await S.refresh(client)
         assert [x[0] for x in F.log] == ["edit"]         # без новых бросков доска не правится
