@@ -1515,7 +1515,7 @@ async def t_snow():
     view = S.TargetView()
     try:
         await S.refresh(client)
-        assert len(arena.msgs) == 1 and "Первый бросок" in arena.msgs[0].embed.description
+        assert len(arena.msgs) == 1 and "Первый бросок" in S.board_embeds(guild)[1].description and S.scene() == "start"
         await throw_at(a, a)
         assert "себя" in out[-1][0] and out[-1][1] is not None
         await throw_at(a, b)
@@ -1536,7 +1536,12 @@ async def t_snow():
             S.CHANCES = {kind: 1}
             assert "{" not in S.throw(c, a)[1]
         assert len(arena.msgs) == 1                      # доска правится, новых сообщений нет
-        assert len(S.board_embed(guild).description) < 4096
+        assert len(S.board_embeds(guild)[1].description) < 4096
+        assert all((S.ART / f"{k}.jpg").exists() for k in ("start", *S.PHRASES)) and S.scene() == kind
+        F.log.clear()
+        await S.refresh(client)
+        await S.refresh(client)
+        assert [x[0] for x in F.log] == ["edit"]         # без новых бросков доска не правится
         S.active = lambda: False
         await throw_at(c, a)
         assert "закончилась" in out[-1][0]

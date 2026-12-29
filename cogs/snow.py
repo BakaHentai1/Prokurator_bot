@@ -3,14 +3,16 @@
 Одна доска в ветке «Арена Колизея»: «Бросить снежок» (раз в 5 минут) и «Ответить» — тому, кто в тебя попал.
 Ответ времени не ждёт, но на каждое попадание он один, и на сам ответ ответить нельзя: иначе двое
 перекидывались бы без конца. Попал +1, прямо в лоб +3. Доска правится на месте, пингов и новых сообщений нет.
+Сверху картинка: сцена по исходу последнего броска (assets/newyear/snow, «start» — пока не бросали).
 14 января бот пишет в канал Колизея, кто самый меткий, и убирает доску. Броски остаются в data/snow.db.
 """
 import asyncio
+import json
 import logging
 import random
 import sqlite3
 import time
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 from typing import Optional
 
@@ -26,9 +28,12 @@ log = logging.getLogger("snow")
 
 DB_PATH: Path = config.DATA_DIR / "snow.db"
 COOLDOWN = 5 * 60
+ART = Path(__file__).resolve().parent.parent / "assets" / "newyear" / "snow"
 EDIT_PAUSE = 2      # секунд между правками доски, когда бросают сразу несколько человек
 POINTS = {"hit": 1, "head": 3}
 CHANCES = {"hit": 45, "head": 7, "miss": 23, "dodge": 19, "self": 6}   # в процентах
+MARKS = {"hit": "💥", "head": "🎯", "miss": "💨", "dodge": "🛡️", "self": "🤕"}
+BAR = 8             # снежинок в полоске у самого меткого
 
 # {a} — кто бросает, {b} — в кого. Имена не склоняем и род не угадываем: только настоящее время.
 PHRASES = {
@@ -36,17 +41,25 @@ PHRASES = {
         "{a} попадает: {b} ищет каску в сугробе.",
         "{a} попадает: у {b} снег за шиворотом.",
         "{a} попадает точно в щит. {b} сидит в снегу.",
-        "{a} попадает: {b} теперь похож на снеговика.",
+        "{a} попадает: {b} изображает снеговика.",
         "{a} попадает: {b} роняет ящик с припасами.",
         "{a} попадает прямо в кружку. {b} пьёт чай со льдом.",
         "{a} попадает: {b} требует подкрепления.",
         "{a} попадает: {b} вытряхивает снег из сапога.",
+        "{a} попадает: {b} садится в сугроб и делает вид, что так и надо.",
+        "{a} попадает: {b} выплёвывает снег и грозит кулаком.",
+        "{a} попадает: {b} зовёт санитара и просит чаю.",
+        "{a} попадает: у {b} на каске вырастает сугроб.",
+        "{a} попадает: {b} мечтает о бункере с печкой.",
+        "{a} попадает: {b} скользит по льду до самых ворот.",
     ],
     "head": [
         "{a} попадает прямо в лоб! {b} видит звёзды.",
         "{a} попадает прямо в лоб! {b} салютует и падает в сугроб.",
         "{a} попадает прямо в лоб! {b} забывает пароль от склада.",
         "{a} попадает прямо в лоб! Трибуны встают, {b} лежит.",
+        "{a} попадает прямо в лоб! Каска {b} улетает к Варденам.",
+        "{a} попадает прямо в лоб! Лев аплодирует, {b} считает снежинки.",
     ],
     "miss": [
         "{a} бросает в {b}, но попадает во льва. Лев запоминает.",
@@ -54,6 +67,8 @@ PHRASES = {
         "{a} бросает в {b} и попадает в снеговика.",
         "{a} бросает в {b}, но ветер против.",
         "{a} бросает в {b}, снежок рассыпается в воздухе.",
+        "{a} бросает в {b} и сбивает сосульку с Колизея.",
+        "{a} бросает в {b}, но снежок застревает на ёлке.",
     ],
     "dodge": [
         "{a} бросает, {b} пригибается.",
@@ -61,6 +76,7 @@ PHRASES = {
         "{a} бросает, {b} ловит снежок и ест его.",
         "{a} бросает, {b} прячется за ящиками.",
         "{a} бросает, {b} делает шаг в сторону и зевает.",
+        "{a} бросает, {b} отбивает снежок мечом.",
     ],
     "self": [
         "{a} целится в {b}, но бросает строго вверх. Снежок возвращается.",
@@ -107,6 +123,7 @@ class DB(SqlMixin):
 
 
 db: Optional[DB] = None
+_said: deque = deque(maxlen=12)   # недавние фразы: подряд не повторяем
 
 
 def name_of(member) -> str:
@@ -116,7 +133,9 @@ def name_of(member) -> str:
 def throw(a, b, reply_to: Optional[int] = None) -> tuple[str, str]:
     """Бросок: случайный исход → запись в базу. Возвращает (исход, фраза)."""
     result = random.choices(list(CHANCES), weights=list(CHANCES.values()))[0]
-    text = random.choice(PHRASES[result]).format(a=f"**{name_of(a)}**", b=f"**{name_of(b)}**")
+    phrase = random.choice([p for p in PHRASES[result] if p not in _said] or PHRASES[result])
+    _said.append(phrase)
+    text = phrase.format(a=f"**{name_of(a)}**", b=f"**{name_of(b)}**")
     db.x("INSERT INTO throws (a_id, b_id, a_name, b_name, result, text, reply_to, ts) VALUES (?,?,?,?,?,?,?,?)",
          (a.id, b.id, name_of(a), name_of(b), result, text, reply_to, int(time.time())))
     return result, text
@@ -151,7 +170,14 @@ def score(n: int) -> str:
 
 # ---------- доска ----------
 
-def board_embed(guild) -> discord.Embed:
+def scene() -> str:
+    """Какую картинку показать: по исходу последнего броска."""
+    row = db.q("SELECT result FROM throws ORDER BY id DESC LIMIT 1")
+    return row[0]["result"] if row else "start"
+
+
+def board_embeds(guild, picture: bool = True) -> list[discord.Embed]:
+    """Картинка, под ней карточка. Значки стоят не в начале строк: там TRIBUNUS их убирает (cogs/theme.py)."""
     top, targets, names = standings()
 
     def who(uid: int) -> str:
@@ -159,37 +185,53 @@ def board_embed(guild) -> discord.Embed:
         return name_of(m) if m is not None else names[uid]
 
     last = db.q("SELECT * FROM throws ORDER BY id DESC LIMIT 5")
-    lines = ["Попал: +1 очко, прямо в лоб: +3. Бросок раз в 5 минут.",
-             "Попали в тебя? Жми «Ответить» и бросай в ответ без ожидания.", "",
-             "**Последние броски**",
-             *([f"<t:{r['ts']}:t> {r['text']}" for r in last] or ["Снег ещё не тронут. Первый бросок за тобой."])]
+    lines = []
+    if last:
+        lines += [f"### \u200b{MARKS[last[0]['result']]} {last[0]['text'].replace('**', '')}",
+                  *(f"<t:{r['ts']}:t> {MARKS[r['result']]} {r['text']}" for r in last[1:])]
+    else:
+        lines.append("### Снег ещё не тронут. Первый бросок за тобой!")
     if top:
-        lines += ["", "**Самые меткие**",
-                  *(f"{i}. {who(t['id'])}: **{t['points']}**" + (f", в лоб {t['heads']}" if t["heads"] else "")
-                    for i, t in enumerate(top[:5], 1))]
+        lines.append("### \u200b🏆 Самые меткие")
+        for i, t in enumerate(top[:5]):
+            place = "🥇🥈🥉"[i] if i < 3 else f"**{i + 1}.**"
+            bar = "❄" * max(1, round(BAR * t["points"] / top[0]["points"]))
+            lines.append(f"\u200b{place} {who(t['id'])}: **{t['points']}**" + (f" · в лоб {t['heads']}" if t["heads"] else "")
+                         + f"\n`{bar.ljust(BAR, '·')}`")
     if targets:
         uid, n = targets[0]
-        lines += ["", f"**Главная мишень:** {who(uid)}, {plural(n, 'попадание', 'попадания', 'попаданий')}"]
-    e = discord.Embed(title="❄️ Снежки", description="\n".join(lines), color=0x5DADE2)
-    e.set_footer(text="Игра идёт до 14 января")
-    return e
+        lines += ["### \u200b⛄ Главная мишень", f"**{who(uid)}**, {plural(n, 'попадание', 'попадания', 'попаданий')}. Добивать или пожалеть?"]
+    e = discord.Embed(title="❄️ Снежная битва", description="\n".join(lines), color=0x5DADE2)
+    e.set_footer(text="Попал +1 · в лоб +3 · бросок раз в 5 минут, ответ сразу · до 14 января")
+    if not picture:
+        return [e]
+    return [discord.Embed(color=0x5DADE2).set_image(url=f"attachment://{scene()}.jpg"), e]
 
 
 async def update_board(client: discord.Client) -> None:
     """Доска в нынешней ветке Арены: есть — поправить, нет — поставить. Саму ветку создаёт cogs/colosseum.py."""
-    from cogs.janitor import edit_cached
     thread = await get_thread(client, C.db.meta("arena_thread"), unarchive=True)
     if thread is None:
         return
-    make = {"embed": board_embed(thread.guild), "view": SnowPanel()}
+    path = ART / f"{scene()}.jpg"
+    me = getattr(thread.guild, "me", None)
+    picture = path.exists() and (me is None or thread.permissions_for(me).attach_files)
+    embeds, view = board_embeds(thread.guild, picture), SnowPanel()
+    look = json.dumps([[e.to_dict() for e in embeds], view.to_components()], ensure_ascii=False, sort_keys=True, default=str)
+    files = [discord.File(path)] if picture else []
     try:
         if db.meta("board") and db.meta("thread") == str(thread.id):
+            if db.meta("look") == look:   # ничего не изменилось — картинку заново не грузим
+                return
             try:
-                await edit_cached(thread.get_partial_message(int(db.meta("board"))), **make)
+                await thread.get_partial_message(int(db.meta("board"))).edit(embeds=embeds, view=view, attachments=files)
+                db.set_meta("look", look)
                 return
             except discord.NotFound:
-                pass
-        msg = await thread.send(**make, silent=True, allowed_mentions=discord.AllowedMentions.none())
+                files = [discord.File(path)] if picture else []   # прежний файл уже прочитан
+        msg = await thread.send(embeds=embeds, view=view, files=files, silent=True,
+                                allowed_mentions=discord.AllowedMentions.none())
+        db.set_meta("look", look)
         await drop_board(client)   # осталась в прежней ветке, если Арену пересоздали
         db.set_meta("thread", str(thread.id))
         db.set_meta("board", str(msg.id))
