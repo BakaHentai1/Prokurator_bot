@@ -33,10 +33,21 @@ TAG_TTL = 10 * 60   # сколько висит тег того, в кого п�
 ART = Path(__file__).resolve().parent.parent / "assets" / "newyear" / "snow"
 EDIT_PAUSE = 2      # секунд между правками доски, когда бросают сразу несколько человек
 HIT_SCENES = ("hit", "hit2", "hit3", "hit4")
+# Картинка показывает то, что написано (Павел, 2026-12-30): слова из фразы → файл. Нет в списке — картинка исхода.
+# Меняешь фразу или добавляешь новую с конкретным предметом — поправь и здесь (сверяет tests/smoke.py Прокуратора).
+SCENES = {
+    "hit": {"изображает снеговика": "hit2", "сидит в снегу": "hit4", "садится в сугроб": "hit4"},
+    "miss": {"во льва": "miss_lion", "за трибуны": "miss_stands", "в снеговика": "miss", "ветер против": "miss_wind",
+             "рассыпается": "miss_crumble", "сосульку": "miss_icicle", "на ёлке": "miss_tree"},
+    "dodge": {"пригибается": "dodge_duck", "закрывается щитом": "dodge", "ест его": "dodge_eat", "за ящиками": "dodge_box",
+              "зевает": "dodge_step", "мечом": "dodge_sword"},
+    "self": {"строго вверх": "self", "ныряет в сугроб": "self_slip", "от щита": "self_shield"},
+}
 POINTS = {"hit": 1, "head": 3}
 CHANCES = {"hit": 45, "head": 7, "miss": 23, "dodge": 19, "self": 6}   # в процентах
 MARKS = {"hit": "💥", "head": "🎯", "miss": "💨", "dodge": "🛡️", "self": "🤕"}
-BAR = 8             # снежинок в полоске у самого меткого
+RESULT_WORD = {"hit": "попадание", "head": "в лоб", "miss": "мимо", "dodge": "уворот", "self": "в себя"}
+BAR = 5             # снежинок в полоске у самого меткого
 
 # {a} — кто бросает, {b} — в кого. Имена не склоняем и род не угадываем: только настоящее время.
 PHRASES = {
@@ -173,15 +184,25 @@ def score(n: int) -> str:
 
 # ---------- доска ----------
 
+def told(row) -> Optional[str]:
+    """Картинка к словам броска. Имена убираем: в нике может стоять что угодно."""
+    text = row["text"].replace(row["a_name"], "").replace(row["b_name"], "")
+    return next((pic for words, pic in SCENES.get(row["result"], {}).items() if words in text), None)
+
+
 def scene() -> str:
-    """Какую картинку показать: по исходу последнего броска. Для попаданий их четыре, по очереди (Павел, 2026-12-30)."""
-    row = db.q("SELECT result FROM throws ORDER BY id DESC LIMIT 1")
+    """Какую картинку показать: по последнему броску. Попадания без своей картинки идут по кругу и не повторяют прежнюю."""
+    row = db.q("SELECT * FROM throws ORDER BY id DESC LIMIT 1")
     if not row:
         return "start"
     if row[0]["result"] != "hit":
-        return row[0]["result"]
-    n = db.q("SELECT COUNT(*) AS n FROM throws WHERE result = 'hit'")[0]["n"]
-    return HIT_SCENES[(n - 1) % len(HIT_SCENES)]
+        return told(row[0]) or row[0]["result"]
+    n, shown = -1, ""
+    for r in db.q("SELECT * FROM throws WHERE result = 'hit' ORDER BY id"):
+        shown = told(r)
+        n = HIT_SCENES.index(shown) if shown else (n + 1) % len(HIT_SCENES)
+        shown = HIT_SCENES[n]
+    return shown
 
 
 def board_embeds(guild, picture: bool = True) -> list[discord.Embed]:
@@ -190,13 +211,18 @@ def board_embeds(guild, picture: bool = True) -> list[discord.Embed]:
 
     def who(uid: int) -> str:
         m = guild.get_member(uid) if guild is not None else None
-        return name_of(m) if m is not None else names[uid]
+        return C.short(name_of(m) if m is not None else names[uid])
 
     last = db.q("SELECT * FROM throws ORDER BY id DESC LIMIT 5")
     lines = []
-    if last:
-        lines += [f"### \u200b{MARKS[last[0]['result']]} {last[0]['text'].replace('**', '')}",
-                  *(f"<t:{r['ts']}:t> {MARKS[r['result']]} {r['text']}" for r in last[1:])]
+    if last:   # разделы с заголовками, один бросок — одна строка (Павел, 2026-12-30: «сливается в кашу»)
+        r = last[0]
+        text = r["text"].replace(f"**{r['a_name']}**", f"**{C.short(r['a_name'])}**").replace(
+            f"**{r['b_name']}**", f"**{C.short(r['b_name'])}**")
+        lines += ["### Последний бросок", f"\u200b{MARKS[r['result']]} {text}"]
+        if last[1:]:
+            lines += ["### До этого", *(f"<t:{r['ts']}:t> {MARKS[r['result']]} {C.short(r['a_name'])} → {C.short(r['b_name'])}, "
+                                        f"{RESULT_WORD[r['result']]}" for r in last[1:])]
     else:
         lines.append("### Снег ещё не тронут. Первый бросок за тобой!")
     if top:
@@ -204,13 +230,12 @@ def board_embeds(guild, picture: bool = True) -> list[discord.Embed]:
         for i, t in enumerate(top[:5]):
             place = "🥇🥈🥉"[i] if i < 3 else f"**{i + 1}.**"
             bar = "❄" * max(1, round(BAR * t["points"] / top[0]["points"]))
-            lines.append(f"\u200b{place} {who(t['id'])}: **{t['points']}**" + (f" · в лоб {t['heads']}" if t["heads"] else "")
-                         + f"\n`{bar.ljust(BAR, '·')}`")
+            lines.append(f"\u200b{place} `{bar.ljust(BAR, '·')}` **{t['points']}** {who(t['id'])}")
     if targets:
         uid, n = targets[0]
-        lines += ["### \u200b⛄ Главная мишень", f"**{who(uid)}**, {plural(n, 'попадание', 'попадания', 'попаданий')}. Добивать или пожалеть?"]
+        lines += ["### \u200b⛄ Главная мишень", f"**{who(uid)}**, {plural(n, 'попадание', 'попадания', 'попаданий')}"]
     e = discord.Embed(title="❄️ Снежная битва", description="\n".join(lines), color=0x5DADE2)
-    e.set_footer(text="Попал +1 · в лоб +3 · бросок раз в 5 минут, ответ сразу · до 14 января")
+    e.set_footer(text="Попал +1, в лоб +3. Игра до 14 января.\nБросок раз в 5 минут, ответ сразу.")
     if not picture:
         return [e]
     return [discord.Embed(color=0x5DADE2).set_image(url=f"attachment://{scene()}.jpg"), e]

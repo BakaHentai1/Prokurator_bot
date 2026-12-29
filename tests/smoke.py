@@ -1612,13 +1612,23 @@ async def t_snow():
         assert len(S.board_embeds(guild)[1].description) < 4096
         last = S.db.q("SELECT MAX(id) AS i FROM throws")[0]["i"]
         S.CHANCES, shown = {"hit": 1}, []
+        plain = [p for p in S.PHRASES["hit"] if not any(w in p for w in S.SCENES["hit"])]
+        S.PHRASES, phrases = {**S.PHRASES, "hit": plain}, S.PHRASES
         for _ in range(5):                               # попадания: картинки по очереди
             S.throw(c, a)
             shown.append(S.scene())
         assert set(shown) == set(S.HIT_SCENES) and shown[0] == shown[4] and all(x != y for x, y in zip(shown, shown[1:]))
+        for kind in S.SCENES:                            # картинка — ровно то, что в тексте
+            for words, art in S.SCENES[kind].items():
+                S.PHRASES, S.CHANCES = {kind: [p for p in phrases[kind] if words in p]}, {kind: 1}
+                assert len(S.PHRASES[kind]) == 1 and (S.ART / f"{art}.jpg").exists(), words
+                S.throw(c, a)
+                assert S.scene() == art, (words, S.scene())
+            assert kind == "hit" or len(S.SCENES[kind]) == len(phrases[kind]), kind
+        S.PHRASES = phrases
         S.db.x("DELETE FROM throws WHERE id > ?", (last,))
         S.CHANCES = {"miss": 1}
-        assert all((S.ART / f"{k}.jpg").exists() for k in ("start", *S.HIT_SCENES, *S.PHRASES)) and S.scene() == "miss"
+        assert all((S.ART / f"{k}.jpg").exists() for k in ("start", *S.HIT_SCENES, *S.PHRASES))
         await S.refresh(client)
         F.log.clear()
         S.throw(c, a)
@@ -1692,11 +1702,13 @@ async def t_names():
                               fight(6, "b", "lion"), {"ts": 7, "kind": "certamen", "sid": 1}]
         try:
             assert C.last_fights().split("\n") == [
-                r"**Лев** побеждает А\_6 · <t:6:R>", r"**А\_5** побеждает льва · <t:5:R>", r"А\_4 и Б4: ничья · <t:4:R>",
-                r"**Б3** побеждает А\_3 · <t:3:R>", r"**А\_2** побеждает Б2 · <t:2:R>"], C.last_fights()
-            assert C.panel_embed().fields[0].name == "Последние бои"
+                "-# 1 января", r"- **Лев** побеждает А\_6", r"- **А\_5** побеждает льва", r"- А\_4 и Б4: ничья",
+                r"- **Б3** побеждает А\_3", r"- **А\_2** побеждает Б2"], C.last_fights()
+            assert "### Последние бои" in C.panel_embed().description
+            assert [C.short(x) for x in ("[=Л=] Марк", "🅻 Гай", r"\[ВЗВОД] Тит", "[=Л=]", "Пётр")] == [
+                "Марк", "Гай", "Тит", "[=Л=]", "Пётр"]
             C.load_log = lambda: []
-            assert not C.panel_embed().fields
+            assert "Последние бои" not in C.panel_embed().description
         finally:
             C.load_log = old_log
         panel = C.ColosseumPanel()

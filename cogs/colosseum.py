@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -1640,29 +1641,43 @@ class ColosseumPanel(discord.ui.View):
             await interaction.response.send_modal(certamen.QuestionModal())
 
 
+MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
+
+
+def short(name: str) -> str:
+    """Ник без тега клана и значков впереди, чтобы строка влезала в экран телефона: «[=Л=] Марк» → «Марк»."""
+    cut = re.sub(r"^(?:\\?[\[［(【][^\]］)】]*[\]］)】]|[\s|·•\u200b\ufe0f\u2300-\u2bff\U0001F000-\U0001FAFF])+", "", name).strip()
+    return cut or name
+
+
 def last_fights(n: int = 5) -> str:
-    """Последние бои для панели: дуэли, турнирные бои и лев (без «Своей игры»). Время Discord считает сам."""
-    lines = []
+    """Последние бои для панели: дуэли, турнирные бои и лев (без «Своей игры»). По дням, один бой — одна строка."""
+    from cogs.operations import local_tz
+    lines, day = [], None
     for r in [r for r in load_log() if r.get("kind") in (None, "duel", "tour", "lion")][:-n - 1:-1]:
-        a, b = discord.utils.escape_markdown(r["a"]), discord.utils.escape_markdown(r["b"])
+        a, b = (discord.utils.escape_markdown(short(r[k])) for k in "ab")
         if r.get("winner") == "b":
             a, b = b, a
         res = f"**{a}** побеждает {b}" if r.get("winner") else f"{a} и {b}: ничья"
-        lines.append(f"{res.replace('побеждает Лев', 'побеждает льва') if r.get('kind') == 'lion' else res} · <t:{r['ts']}:R>")
+        when = datetime.fromtimestamp(r["ts"], local_tz())
+        if (when.day, when.month) != day:
+            day = (when.day, when.month)
+            lines.append(f"-# {when.day} {MONTHS[when.month - 1]}")
+        lines.append("- " + (res.replace("побеждает Лев", "побеждает льва") if r.get("kind") == "lion" else res))
     return "\n".join(lines)
 
 
 def panel_embed() -> discord.Embed:
     e = discord.Embed(
         title="🏟️ КОЛИЗЕЙ",
-        description="**Дуэль.** Вызови любого и сразись один на один.\n"
-                    "**Бой со львом.** Победишь зверя, получишь роль «Гладиатор».\n"
-                    "**Своя игра.** 10 вопросов о Древнем Риме, соло или с друзьями.",
+        description="**Дуэль:** бой один на один\n"
+                    "**Бой со львом:** за победу роль «Гладиатор»\n"
+                    "**Своя игра:** 10 вопросов о Риме",
         color=discord.Color.dark_red(),
     )
     fights = last_fights()
     if fights:   # всегда на виду (Павел, 2026-12-30); новый бой — панель правится на месте
-        e.add_field(name="Последние бои", value=fights[:1024], inline=False)
+        e.description += f"\n### Последние бои\n{fights}"
     return e
 
 
