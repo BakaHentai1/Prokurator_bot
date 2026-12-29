@@ -1675,7 +1675,9 @@ async def t_names():
         d = C.top_embed().description
         assert "<@" not in d and "[[=Л=] Марк](https://discord.com/users/11)" in d and "Гай" in d and "Гость" in d
         assert asked == [13]
-        # кнопка «Рейтинги»: скрытое окно, страницы переключаются в нём же
+        panel = C.ColosseumPanel()
+        assert panel.menu.options[0].label == "Рейтинги" and "Рейтинги" not in [getattr(c, "label", None) for c in panel.children]
+        # «Рейтинги»: скрытое окно, страницы переключаются в нём же
         sent = []
 
         class Resp:

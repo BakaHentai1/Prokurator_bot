@@ -561,7 +561,7 @@ class ApplicationModal(discord.ui.Modal, title="Заявка в Легион"):
     experience = discord.ui.TextInput(
         label="Опыт в Foxhole",
         style=discord.TextStyle.paragraph,
-        placeholder="Сколько часов, в каких полках/кланах были, кем любите играть (до 300 символов)",
+        placeholder="Сколько часов, в каких кланах были, кем любите играть (до 300 символов)",
         min_length=5,
         max_length=300,
     )
@@ -583,7 +583,7 @@ class ApplicationModal(discord.ui.Modal, title="Заявка в Легион"):
 class AllyModal(discord.ui.Modal, title="Заявка союзника"):
     nickname = discord.ui.TextInput(label="Ник в Foxhole (до 32 символов)", min_length=2, max_length=32)
     unit = discord.ui.TextInput(
-        label="Ваш полк / клан",
+        label="Ваш клан",
         placeholder="Название",
         min_length=2,
         max_length=50,
@@ -604,7 +604,7 @@ class AllyModal(discord.ui.Modal, title="Заявка союзника"):
             title="🤝 Заявка союзника",
             fields=[
                 ("Ник в Foxhole", self.nickname.value, True),
-                ("Полк / клан", self.unit.value, True),
+                ("Клан", self.unit.value, True),
                 ("Тег", self.tag.value or "—", True),
                 ("Должность", self.position.value, True),
             ],
@@ -616,7 +616,7 @@ class AllyModal(discord.ui.Modal, title="Заявка союзника"):
 class WardenModal(discord.ui.Modal, title="Заявка вардена"):
     nickname = discord.ui.TextInput(label="Ник в Foxhole (до 32 символов)", min_length=2, max_length=32)
     unit = discord.ui.TextInput(
-        label="Ваш полк / клан",
+        label="Ваш клан",
         placeholder="Название",
         max_length=50,
         required=False,
@@ -631,7 +631,7 @@ class WardenModal(discord.ui.Modal, title="Заявка вардена"):
             title="🛡️ Заявка вардена",
             fields=[
                 ("Ник в Foxhole", self.nickname.value, True),
-                ("Полк / клан", self.unit.value, True),
+                ("Клан", self.unit.value, True),
                 ("Тег", self.tag.value or "—", True),
             ],
             nickname=self.nickname.value,

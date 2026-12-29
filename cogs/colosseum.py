@@ -10,7 +10,7 @@
 Ставки на бои и призы турниров в денариях — cogs/treasury.py (пока выключено: модуль не загружается).
 Союзников тоже можно вызывать (Колизей им открыт). Роль «Гладиатор» — только за победу над львом.
 Турниры объявляют Сенаторы и Принцепс: быстрый (сетка) или долгий (cogs/league.py — по победам за несколько дней).
-Рейтинги и таблица 10 последних боёв (data/arena_log.json) — скрытым ответом по кнопке «Рейтинги» на панели.
+Рейтинги и таблица 10 последних боёв (data/arena_log.json) — скрытым ответом: меню «Колизей…» → «Рейтинги».
 
 Титулы по победам: Тирон → Гладиатор → Ветеран арены → Примус палус → Легенда Колизея.
 Турниры: объявляют Принцепс, Консулы, Сенат; победитель получает роль «Чемпион Арены».
@@ -169,7 +169,7 @@ ARENA_NAME = "🏟️ Арена Колизея"
 
 
 async def arena_thread(client: discord.Client, repost: bool = False) -> Optional[discord.abc.Messageable]:
-    """Ветка «🏟️ Арена Колизея»: панель (дуэль, меню, кнопка «Рейтинги»). Таблиц в ветке нет: Павел
+    """Ветка «🏟️ Арена Колизея»: панель (дуэль, лев, своя игра, меню с рейтингами). Таблиц в ветке нет: Павел
     просил не засорять её (2026-12-29). Сам канал Колизея остаётся чатом для мемов и видео."""
     from cogs.janitor import edit_cached
     channel = colosseum_channel(client)
@@ -260,7 +260,7 @@ async def arena_out(client: discord.Client) -> Optional[discord.abc.Messageable]
 
 
 async def drop_tables(thread) -> None:
-    """Прежнее сообщение с рейтингами под панелью — убрать (данные в базе, показывает кнопка «Рейтинги»)."""
+    """Прежнее сообщение с рейтингами под панелью — убрать (данные в базе, показывает пункт меню «Рейтинги»)."""
     mid = db.meta("arena_top")
     if not mid:
         return
@@ -1586,7 +1586,7 @@ class ColosseumPanel(discord.ui.View):
             return
         await say(interaction, "⚔️ Кого вызываешь?", view=ChallengeView())
 
-    @discord.ui.button(label="Бой со львом", style=discord.ButtonStyle.secondary, custom_id="col:lion")
+    @discord.ui.button(label="Бой со львом", emoji="🐾", style=discord.ButtonStyle.secondary, custom_id="col:lion")
     async def lion(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await fight_lion(interaction)
 
@@ -1600,18 +1600,21 @@ class ColosseumPanel(discord.ui.View):
         res = await interaction.response.send_message(certamen.PLAY_TEXT, view=certamen.PlayView(), ephemeral=True)
         forget_later(interaction, ttl=RATINGS_TTL, message_id=getattr(res, "message_id", None))
 
-    @discord.ui.button(label="Рейтинги", emoji="🏆", style=discord.ButtonStyle.secondary, custom_id="col:ratings")
-    async def ratings(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await show_ratings(interaction)
-
     @discord.ui.select(placeholder="🏟️ Колизей…", custom_id="col:menu", options=[
+        discord.SelectOption(label="Рейтинги", value="ratings", emoji="🏆"),
         discord.SelectOption(label="Богачи и мой кошелёк", value="rich", emoji="💰"),
         discord.SelectOption(label="Объявить турнир (Сенат, Принцепс)", value="tournament", emoji="🦁"),
         discord.SelectOption(label="Добавить вопрос (командование)", value="addq", emoji="➕"),
     ])
     async def menu(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
         choice = select.values[0]
-        if choice == "arena":
+        if choice == "ratings":
+            await show_ratings(interaction)
+            try:   # сбросить галочку: иначе телефон не даёт выбрать тот же пункт второй раз
+                await interaction.message.edit(view=ColosseumPanel())
+            except discord.HTTPException:
+                pass
+        elif choice == "arena":
             await say(interaction, embed=arena_embed(interaction.user))
         elif choice == "matches":
             await say(interaction, embed=matches_embed())
