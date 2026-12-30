@@ -369,7 +369,8 @@ def wait_text(uid: int) -> Optional[str]:
 
 
 async def tell(client: discord.Client, target, result: str, text: str, answer: bool = False) -> None:
-    """Тегнуть того, в кого попали. На человека — один тег: новый заменяет прежний."""
+    """Тегнуть того, в кого попали. На человека — один тег: новый заменяет прежний.
+    Без звука: иначе всплывающее уведомление приходит всем, кто сидит в ветке (Павел, 2026-12-30)."""
     if result not in POINTS:
         return
     from cogs.janitor import later
@@ -380,8 +381,8 @@ async def tell(client: discord.Client, target, result: str, text: str, answer: b
     view.remove_item(view.throw_btn)
     kw = {} if answer else {"view": view}   # на ответный снежок ответить нельзя
     try:
-        msg = await thread.send(f"❄️ <@{target.id}>, в тебя {'бросили в ответ' if answer else 'попали'}! {text}", silent=False,
-                                allowed_mentions=discord.AllowedMentions(users=[target]), **kw)
+        msg = await thread.send(f"❄️ <@{target.id}>, в тебя {'бросили в ответ' if answer else 'попали'}! {text}", silent=True,
+                                allowed_mentions=discord.AllowedMentions(users=[target], roles=False, everyone=False), **kw)
         later(msg, TAG_TTL)
         old = db.meta(f"tag:{target.id}")
         db.set_meta(f"tag:{target.id}", str(msg.id))

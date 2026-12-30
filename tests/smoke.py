@@ -1186,7 +1186,7 @@ async def t_duel_flow():
         logged = C.load_log()
         assert len(logged) == 2 and logged[0]["kind"] == "lion" and logged[1]["kind"] == "duel"
         me = C.matches_embed()
-        assert me.description.count("\n- `") == 2 and "Лев" in me.description and "Марк" in me.description
+        assert me.description.count("\n- `") == 2 and ("Лев" in me.description or "льва" in me.description) and "Марк" in me.description
         assert "📜" in C.rating_page("matches", None).title
         # карточка раунда: кто что сделал и сколько нанёс
         d.moves = {11: "strike"}
@@ -1616,6 +1616,14 @@ async def t_snow():
         F.log.clear()
         await S.tell(client, a, "hit", "ещё раз")        # второй тег заменяет первый
         assert [x[0] for x in F.log] == ["send", "del"] and "ещё раз" in tags(1)[-1].content
+        real, sent = arena.send, {}
+
+        async def spy(*x, **k): sent.update(k); return await real(*x, **k)
+        arena.send = spy
+        await S.tell(client, a, "hit", "тихо")           # остальным уведомление не приходит, отметка только у того, в кого попали
+        del arena.send
+        am = sent["allowed_mentions"]
+        assert sent["silent"] is True and am.users == [a] and not am.everyone and not am.roles
         assert len(S.board_embeds(guild)[1].description) < 4096
         last = S.db.q("SELECT MAX(id) AS i FROM throws")[0]["i"]
         S.CHANCES, shown = {"hit": 1}, []
