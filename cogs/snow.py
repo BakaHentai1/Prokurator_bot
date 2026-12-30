@@ -31,6 +31,7 @@ DB_PATH: Path = config.DATA_DIR / "snow.db"
 COOLDOWN = 5 * 60
 TAG_TTL = 10 * 60   # сколько висит тег того, в кого попали
 ART = Path(__file__).resolve().parent.parent / "assets" / "newyear" / "snow"
+ART_VERSION = 2     # перерисовали картинки — подними номер, доска один раз обновится
 EDIT_PAUSE = 2      # секунд между правками доски, когда бросают сразу несколько человек
 HIT_SCENES = ("hit", "hit2", "hit3", "hit4")
 # Картинка показывает то, что написано (Павел, 2026-12-30): слова из фразы → файл. Нет в списке — картинка исхода.
@@ -53,7 +54,7 @@ BAR = 5             # снежинок в полоске у самого мет�
 # {a} — кто бросает, {b} — в кого. Имена не склоняем и род не угадываем: только настоящее время.
 PHRASES = {
     "hit": [
-        "{a} попадает: {b} ищет каску в сугробе.",
+        "{a} попадает: {b} ищет щит в сугробе.",
         "{a} попадает: у {b} снег за шиворотом.",
         "{a} попадает точно в щит. {b} сидит в снегу.",
         "{a} попадает: {b} изображает снеговика.",
@@ -73,7 +74,7 @@ PHRASES = {
         "{a} попадает прямо в лоб! {b} салютует и падает в сугроб.",
         "{a} попадает прямо в лоб! {b} забывает пароль от склада.",
         "{a} попадает прямо в лоб! Трибуны встают, {b} лежит.",
-        "{a} попадает прямо в лоб! Каска {b} улетает к Варденам.",
+        "{a} попадает прямо в лоб! Каска {b} звенит на весь Колизей.",
         "{a} попадает прямо в лоб! Лев аплодирует, {b} считает снежинки.",
     ],
     "miss": [
@@ -255,7 +256,7 @@ async def update_board(client: discord.Client) -> None:
     me = getattr(thread.guild, "me", None)
     picture = path.exists() and (me is None or thread.permissions_for(me).attach_files)
     embeds, view = board_embeds(thread.guild, picture), SnowPanel()
-    look = json.dumps([[e.to_dict() for e in embeds], view.to_components()], ensure_ascii=False, sort_keys=True, default=str)
+    look = json.dumps([[e.to_dict() for e in embeds], view.to_components(), ART_VERSION], ensure_ascii=False, sort_keys=True, default=str)
     files = [discord.File(path)] if picture else []
     try:
         if db.meta("board") and db.meta("thread") == str(thread.id):

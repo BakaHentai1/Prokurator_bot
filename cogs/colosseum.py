@@ -203,7 +203,7 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
             msg = await thread.send(**make(), **art, allowed_mentions=discord.AllowedMentions.none())
             db.set_meta(key, str(msg.id))
             if key == "arena_panel":
-                db.set_meta("arena_picture", str(msg.id) if art else "")
+                db.set_meta("arena_picture", f"{msg.id}:{PANEL_ART}" if art else "")
                 try:
                     await msg.pin(reason="Панель Колизея")
                 except discord.HTTPException:
@@ -241,17 +241,20 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
     return thread
 
 
+PANEL_ART = 2   # сменилась картинка arena.jpg — подними номер, и бот один раз заменит её на панели
+
+
 async def panel_picture(thread) -> None:
-    """Панели, поставленной до картинок, — картинка в то же сообщение, один раз."""
+    """Панель без картинки или с прежней: новая картинка в то же сообщение, один раз."""
     mid = db.meta("arena_panel")
-    if not mid or db.meta("arena_picture") == mid:
+    if not mid or db.meta("arena_picture") == f"{mid}:{PANEL_ART}":
         return
     art = pic("arena", thread)
     if not art:
         return
     try:
         await thread.get_partial_message(int(mid)).edit(attachments=[art["file"]])
-        db.set_meta("arena_picture", mid)
+        db.set_meta("arena_picture", f"{mid}:{PANEL_ART}")
     except discord.HTTPException as e:
         log.warning("Картинка панели Колизея: %s", e)
 
@@ -457,11 +460,11 @@ def won_line(winner: str, loser: str, rounds: int) -> str:
 SCENES = {
     "victory": "Проигравший лежит на песке и видит звёзды.",
     "victory2": "Проигравший сдаётся и машет белым флагом.",
-    "victory3": "Проигравший бросает щит и убегает с арены.",
+    "victory3": "Проигравший бросает меч и щит и убегает с арены.",
     "lion_win": "Лев лежит на песке и видит звёзды, трибуны ликуют.",
     "lion_win2": "Лев сдался и катает победителя по арене.",
     "lion_win3": "Лев убегает с арены с пластырем на лбу.",
-    "lion_lose": "Боец бросает меч и каску и убегает с арены.",
+    "lion_lose": "Боец бросает меч и щит и убегает с арены.",
     "lion_lose2": "Лев забирает каску бойца и ложится отдыхать.",
     "lion_lose3": "Боец спасается от льва на колонне.",
 }
