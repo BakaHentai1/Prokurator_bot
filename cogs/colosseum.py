@@ -1649,8 +1649,8 @@ class ColosseumPanel(discord.ui.View):
 
     @discord.ui.button(label="Своя игра", emoji="🏛️", style=discord.ButtonStyle.primary, custom_id="col:cert")
     async def certamen(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not is_legion(interaction.user):
-            await say(interaction, "⛔ Состязаться могут легионеры.")
+        if not is_fighter(interaction.user):
+            await say(interaction, "⛔ Играть могут легионеры, союзники и гладиаторы.")
             return
         from cogs import certamen
         from cogs.janitor import forget_later
