@@ -1754,17 +1754,27 @@ async def t_pictures():
     for mod in ("colosseum", "certamen", "league"):
         text = (ROOT / "cogs" / f"{mod}.py").read_text(encoding="utf-8")
         used |= set(re.findall(r'(?:pic|framed)\("(\w+)"', text))
-    assert {"arena", "quiz", "tournament"} <= used
-    for name in used | {"duel", "lion", "lion_win", "lion_lose", "victory", "champion"}:
+    assert {"quiz", "tournament"} <= used
+    for name in used | {"arena", "duel", "lion", "lion_win", "lion_lose", "victory", "champion"}:
         assert (PIC.ART / f"{name}.jpg").exists(), name
     for name in ("duel", "lion", "lion_win", "lion_lose", "victory"):   # сцены боя — по кругу, без повтора подряд
         shown = [PIC.turn(name) for _ in range(4)]
         assert set(shown) == {name, f"{name}2", f"{name}3"} and shown[0] == shown[3], shown
     arena = F.Thread("Арена", Text("колизей"))
     C.db.set_meta("arena_panel", "5")
-    await C.panel_picture(arena)
-    await C.panel_picture(arena)
-    assert len(F.log) == 1 and F.log[0][0] == "edit"
+    make = lambda: {"embed": C.panel_embed()}
+    old_log, lion = C.load_log, {"ts": 1, "kind": "lion", "a": "[=Л=] Марк", "b": "Лев", "rounds": 4}
+    try:   # картинка и итог — по последнему бою, меняются одной правкой (Павел, 2026-12-31)
+        for rows, art, words in (([], "arena", ""), ([lion | {"winner": "a", "score": "35:0 HP", "art": "lion_win2"}], "lion_win2", "здоровья: 35"),
+                                 ([lion | {"winner": "b"}], "lion_lose", "**Лев** побеждает **Марк**"),
+                                 ([lion | {"winner": None}, {"ts": 2, "kind": "league", "name": "x", "winner": None}], "arena", "Ничья")):
+            C.load_log = lambda: rows
+            F.log.clear()
+            assert C.panel_art() == art and words in C.panel_embed().description
+            assert await C.panel_picture(arena, make) is True and await C.panel_picture(arena, make) is False
+            assert len(F.log) == 1 and F.log[0][0] == "edit"
+    finally:
+        C.load_log = old_log
     e = discord.Embed(title="x")
     assert PIC.framed("нет такой", arena, e) == {} and not e.image
     assert "file" in PIC.framed("quiz", arena, e) and e.image.url == "attachment://quiz.jpg"

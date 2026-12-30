@@ -195,22 +195,23 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
                 mid = ""
             if mid:
                 try:
-                    await edit_cached(thread.get_partial_message(int(mid)), **make())
+                    if not await panel_picture(thread, make):   # картинка прежняя — правим только текст
+                        await edit_cached(thread.get_partial_message(int(mid)), **make())
                     continue
                 except discord.NotFound:
                     pass
-            art = pic("arena", thread) if key == "arena_panel" else {}
+            name = panel_art()
+            art = pic(name, thread) if key == "arena_panel" else {}
             msg = await thread.send(**make(), **art, allowed_mentions=discord.AllowedMentions.none())
             db.set_meta(key, str(msg.id))
             if key == "arena_panel":
-                db.set_meta("arena_picture", f"{msg.id}:{PANEL_ART}" if art else "")
+                db.set_meta("arena_picture", f"{msg.id}:{PANEL_ART}:{name}" if art else "")
                 try:
                     await msg.pin(reason="Панель Колизея")
                 except discord.HTTPException:
                     pass
         if db.meta("arena_ping_v2") is None:  # пинг остаётся — ветка видна у легионеров, союзников, гладиаторов
             await ping_arena(client, thread)
-        await panel_picture(thread)
         await drop_tables(thread)
     except discord.HTTPException as e:
         log.warning("Ветка арены: %s", e)
@@ -241,22 +242,48 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
     return thread
 
 
-PANEL_ART = 3   # сменилась картинка arena.jpg — подними номер, и бот один раз заменит её на панели
+PANEL_ART = 3   # перерисовали картинки в assets/colosseum — подними номер, и бот один раз заменит её на панели
 
 
-async def panel_picture(thread) -> None:
-    """Панель без картинки или с прежней: новая картинка в то же сообщение, один раз."""
-    mid = db.meta("arena_panel")
-    if not mid or db.meta("arena_picture") == f"{mid}:{PANEL_ART}":
-        return
-    art = pic("arena", thread)
+def last_fight() -> Optional[dict]:
+    return next((r for r in reversed(load_log()) if r.get("kind") in (None, "duel", "tour", "lion")), None)
+
+
+def panel_art() -> str:
+    """Картинка панели — по исходу последнего боя, как у доски снежков (Павел, 2026-12-31). Ничья или боёв не было — арена."""
+    r = last_fight()
+    if r is None or not r.get("winner"):
+        return "arena"
+    return r.get("art") or ("victory" if r.get("kind") != "lion" else "lion_win" if r["winner"] == "a" else "lion_lose")
+
+
+def last_result() -> str:
+    """Итог последнего боя под картинкой панели: кто победил, что на картинке, сколько здоровья осталось."""
+    r = last_fight()
+    if r is None:
+        return ""
+    a, b = (r[k] if r.get("kind") == "lion" and k == "b" else discord.utils.escape_markdown(short(r[k])) for k in "ab")
+    if not r.get("winner"):
+        return f"**{a}** и **{'лев' if r.get('kind') == 'lion' else b}** бьются до конца, но победителя нет. Ничья."
+    won, lost = (a, b) if r["winner"] == "a" else (b, a)
+    lines = [won_line(won, lost, r["rounds"]) if r.get("rounds") else fight_line(r) + ".", SCENES.get(panel_art(), "")]
+    hp = re.match(r"(\d+):(\d+)", r.get("score") or "")
+    if hp:
+        lines.append(f"У победителя осталось здоровья: {hp[1] if r['winner'] == 'a' else hp[2]}")
+    return "\n".join(x for x in lines if x)
+
+
+async def panel_picture(thread, make) -> bool:
+    """Сменить картинку панели вместе с текстом, одной правкой. False — картинка уже та, что нужна (или её нельзя приложить)."""
+    mid, name = db.meta("arena_panel"), panel_art()
+    if db.meta("arena_picture") == f"{mid}:{PANEL_ART}:{name}":
+        return False
+    art = pic(name, thread)
     if not art:
-        return
-    try:
-        await thread.get_partial_message(int(mid)).edit(attachments=[art["file"]])
-        db.set_meta("arena_picture", f"{mid}:{PANEL_ART}")
-    except discord.HTTPException as e:
-        log.warning("Картинка панели Колизея: %s", e)
+        return False
+    await thread.get_partial_message(int(mid)).edit(attachments=[art["file"]], **make())
+    db.set_meta("arena_picture", f"{mid}:{PANEL_ART}:{name}")
+    return True
 
 
 async def arena_out(client: discord.Client) -> Optional[discord.abc.Messageable]:
@@ -961,12 +988,15 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
             note.append("🕸️ сеть")
         if duel.best[0] >= 35:
             note.append(f"удар на {duel.best[0]}")
+        scene = (None if winner is None else "victory" if b is not None else "lion_win" if winner == a.id else "lion_lose")
+        scene = turn(scene) if scene else ""   # ничья — без картинки
+        # итог боя — на панели Арены, картинка та же, что в ветке боя (Павел, 2026-12-31)
         add_log({"ts": int(time.time()), "kind": "lion" if b is None else ("tour" if tournament_id else "duel"),
                  "a": a.display_name, "b": b.display_name if b is not None else "Лев",
                  "a_cls": G.CLASSES[duel.fa.cls]["emoji"], "b_cls": "🦁" if b is None else G.CLASSES[duel.fb.cls]["emoji"],
                  "winner": "a" if winner == a.id else ("b" if winner is not None else None),
                  "rounds": duel.rounds, "score": f"{max(duel.fa.hp, 0)}:{max(duel.fb.hp, 0)} HP",
-                 "note": ", ".join(note)})
+                 "note": ", ".join(note), "art": scene})
         if b is None and winner == a.id:   # роль «Гладиатор» — только за победу над львом
             await make_gladiators(client, [a])
         if b is not None:                  # победа идёт в таблицу долгого турнира, если он идёт
@@ -977,8 +1007,6 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                 log.warning("Долгий турнир: %s", e)
         # итог — только в ветке боя (с кнопкой реванша) и строкой в таблице «Последние бои и игры»; карточек в Арене нет
         view = rematch_view(a.id, b.id if b is not None else LION_ID) if tournament_id is None else None
-        scene = (None if winner is None else "victory" if b is not None else "lion_win" if winner == a.id else "lion_lose")
-        scene = turn(scene) if scene else ""   # ничья — без картинки
         end = duel.end_card(winner, scene, verdict)
         end.set_footer(text=f"Ветка закроется через {'минуту' if view else '20 секунд'}")
         await thread.send(embed=end, **({"view": view} if view else {}), **(framed(scene, thread, end) if scene else {}))
@@ -991,7 +1019,7 @@ async def run_duel(client: discord.Client, a: discord.Member, b: Optional[discor
                 except discord.HTTPException:
                     pass
         asyncio.create_task(close_thread(thread, 60 if view else 20))
-        await arena_thread(client)   # новый бой — в «Последние бои» на панели
+        await arena_thread(client)   # новый бой — картинка, итог и «Последние бои» на панели
         return winner
     finally:
         busy.difference_update(ids)
@@ -1718,6 +1746,8 @@ def panel_embed() -> discord.Embed:
                     "**Своя игра:** 10 вопросов о Риме",
         color=discord.Color.dark_red(),
     )
+    if result := last_result():
+        e.description = f"### Итог последнего боя\n{result}\n### Чем заняться\n{e.description}"
     fights = last_fights()
     if fights:   # всегда на виду (Павел, 2026-12-30); новый бой — панель правится на месте
         e.description += f"\n### Последние бои\n{fights}"
