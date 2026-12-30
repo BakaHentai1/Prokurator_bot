@@ -70,6 +70,24 @@ def consulate_panel() -> type[MenuPanel]:
     return ConsulateMenu
 
 
+def announce_panel() -> type[MenuPanel]:
+    """Меню под «Ближайшими планами» внизу канала «Консулат» (cogs/plans.py)."""
+    from cogs.consulate import ConsulatePanel
+    from cogs.plans import MENU_ID
+
+    class AnnounceMenu(MenuPanel):
+        old_cls = ConsulatePanel
+        menu_id = MENU_ID
+        placeholder = "📢 Объявить…"
+        options = [
+            ("Новая операция", "⚔️", "new_op"),
+            ("Сбор на добычу", "⛏️", "gathering"),
+            ("Новое голосование", "🗳️", "new_poll"),
+            ("Новый эдикт", "📜", "new_edict"),
+        ]
+    return AnnounceMenu
+
+
 def senate_panel() -> type[MenuPanel]:
     from cogs.senate import SenatePanel
 
@@ -112,7 +130,7 @@ class Compact(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
-    for factory in (consulate_panel, senate_panel, prefecture_panel):
+    for factory in (consulate_panel, announce_panel, senate_panel, prefecture_panel):
         try:
             bot.add_view(factory()())
         except Exception:

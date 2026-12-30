@@ -725,7 +725,64 @@ async def t_consulate_thread():
     assert prio_text("normal") == "🟢 Приоритет обычный" and prio_text("urgent") == "🔴 Приоритет наивысший"
 
 
-@check("Консулат: Легат — только операция, сбор на добычу и голосование; новых — перепинг, из веток не удаляем")
+def inter_ok(user, channel):
+    return inter(user, F.client(), channel=channel)
+
+
+@check("Панель объявлений: внизу Консулата, одна, при повторном запуске не трогается, планы правятся на месте")
+async def t_plans():
+    import time as _t
+    import cogs.compact as CP
+    import cogs.industry as IN
+    import cogs.operations as OP
+    import cogs.panels as PN
+    import cogs.plans as PL
+    old = OP.db, IN.db, PL.FOLLOW_DELAY
+    OP.db, IN.db, PL.FOLLOW_DELAY = OP.DB(OP.DB_PATH), IN.DB(P.db.conn), 0.01
+    try:
+        ch = Text("консулат")
+        F.chans[ch.id] = ch
+        config.CONSULATE_CHANNEL_ID = ch.id
+        F.Base.guild.get_member = lambda u: types.SimpleNamespace(id=u, display_name="]I[opore", name="x")
+        bot = F.client()
+        cog = PL.Plans(bot)
+        await cog.on_ready()
+        assert len(ch.msgs) == 1 and "ничего не назначено" in ch.msgs[0].embed.description
+        menu = ch.msgs[0].view.children[0]
+        assert [o.value for o in menu.options] == ["new_op", "gathering", "new_poll", "new_edict"]
+        assert menu.custom_id not in PN._spec("consulate")["old"]   # панель ветки её не удалит
+        await PL.Plans(bot).on_ready()          # перезапуск: ничего не изменилось
+        await PL.refresh(bot)
+        assert len(ch.msgs) == 1 and not [e for e in F.log if e[0] in ("edit", "del")], F.log
+        # операция в этом канале видна, в чужом — нет; правка на месте
+        for cid, title in ((ch.id, "Штурм"), (5, "Тайная")):
+            oid = OP.db.create({"title": title, "task": "", "place": "Deadlands", "image": "",
+                                "starts_at": int(_t.time()) + 3600, "creator_id": 7})
+            OP.db.set(oid, channel_id=cid, message_id=77)
+        text = PL.plans_embed(ch).description
+        assert "Штурм" in text and "Тайная" not in text and "］I［opore" in text, text
+        await PL.refresh(bot)
+        await PL.refresh(bot)
+        assert len([e for e in F.log if e[0] == "edit"]) == 1 and len(ch.msgs) == 1
+
+        def post(uid, comps=(), system=False):
+            return types.SimpleNamespace(guild=1, channel=ch, flags=types.SimpleNamespace(ephemeral=False),
+                                         is_system=lambda: system, author=types.SimpleNamespace(id=uid),
+                                         components=comps)
+        await cog.on_message(post(5))
+        await cog.on_message(post(6))           # два сообщения подряд — один переезд
+        await asyncio.sleep(0.1)
+        assert len(ch.msgs) == 2 and len([e for e in F.log if e[0] == "del"]) == 1, F.log
+        row = types.SimpleNamespace(children=[types.SimpleNamespace(custom_id=PL.MENU_ID)])
+        await cog.on_message(post(999, [row]))  # сама панель — без зацикливания
+        await cog.on_message(post(5, system=True))
+        await asyncio.sleep(0.1)
+        assert len(ch.msgs) == 2
+    finally:
+        OP.db, IN.db, PL.FOLLOW_DELAY = old
+
+
+@check("Консулат: Легат — всё, кроме выборов; новых — перепинг, из веток не удаляем")
 async def t_legate():
     import cogs.consulate as CO
     import cogs.panels as PN
@@ -749,7 +806,30 @@ async def t_legate():
             await (fn(inter) if name == "gathering" else fn.callback(inter))
             got[name] = r.sent[0][0]
         assert got == {"new_op": "modal", "gathering": "modal", "new_poll": "modal",
-                       "new_edict": "send", "new_election": "send"}, got
+                       "new_edict": "modal", "new_election": "send"}, got
+        # Легат доводит дело до конца: «Опубликовать» у голосования и «Издать» у эдикта; Плебею — отказ
+        import cogs.edicts as ED
+        old = CO.db, ED.db, CO.archive, ED.archive
+        CO.db, ED.db = CO.DB(CO.DB_PATH), ED.DB(ED.DB_PATH)
+        CO.archive = ED.archive = lambda *a: asyncio.sleep(0)
+        try:
+            cons = Text("консулат")
+            F.chans[cons.id] = cons
+            legate.mention = pleb.mention = "@x"
+            poll = {"question": "?", "options": ["а", "б"], "seconds": 60, "audience": "legion", "secret": True,
+                    "ping": False}
+            edict = {"channel_id": cons.id, "title": "Т", "body": "Б", "image": "", "author_sign": "Легат",
+                     "ping": "none", "ack": False}
+            for who, count in ((pleb, 0), (legate, 1)):
+                v = CO.PollSetupView(dict(poll, creator_id=who.id))
+                await v.publish.callback(inter_ok(who, cons))
+                assert len(cons.msgs) == count, (who.id, F.log)
+            for who, count in ((pleb, 1), (legate, 2)):
+                v = ED.EdictSetupView(dict(edict, author_id=who.id))
+                await v.issue.callback(inter_ok(who, cons))
+                assert len(cons.msgs) == count, (who.id, F.log)
+        finally:
+            CO.db, ED.db, CO.archive, ED.archive = old
         # без LEGATE_ROLE_ID в .env Легат узнаётся по названию роли
         config.LEGATE_ROLE_ID = 0
         CO.has_any = lambda m, roles: False

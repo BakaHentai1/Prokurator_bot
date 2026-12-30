@@ -146,8 +146,8 @@ def is_legate(member: discord.abc.User) -> bool:
 
 
 def can_announce(member: discord.abc.User) -> bool:
-    """Объявления в Консулате: операции, сборы на добычу, голосования — командование и Легаты.
-    Эдикты и выборы — только Принцепс, Консулы, Сенат (can_create)."""
+    """Объявления в Консулате: операции, сборы на добычу, голосования, эдикты — командование и Легаты.
+    Выборы — только Принцепс, Консулы, Сенат (can_create)."""
     return can_create(member) or is_legate(member)
 
 
@@ -460,7 +460,7 @@ class PollSetupView(discord.ui.View):
     async def publish(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if self.done:
             return
-        if not can_create(interaction.user):
+        if not can_announce(interaction.user):
             await interaction.response.send_message("⛔ Недостаточно прав.", ephemeral=True)
             return
         self.done = True
@@ -537,8 +537,8 @@ class ConsulatePanel(discord.ui.View):
     @discord.ui.button(label="Новый эдикт", emoji="📜", style=discord.ButtonStyle.secondary, custom_id="cons:edict")
     async def new_edict(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         from cogs.edicts import EdictForm  # модуль эдиктов загружается после этого
-        if not can_create(interaction.user):
-            await interaction.response.send_message("⛔ Эдикты издают Принцепс, Консулы и Сенат.",
+        if not can_announce(interaction.user):
+            await interaction.response.send_message("⛔ Эдикты издают Принцепс, Консулы, Сенат и Легаты.",
                                                     ephemeral=True)
             return
         await interaction.response.send_modal(EdictForm())
@@ -585,7 +585,7 @@ def panel_embed() -> discord.Embed:
     return discord.Embed(
         title="🏛️ КОНСУЛАТ",
         description="Операции, сборы, голосования, эдикты и выборы — в меню ниже.\n"
-                    "Принцепс, Консулы, Сенат — всё. Легаты — операции, сборы на добычу и голосования.",
+                    "Принцепс, Консулы, Сенат — всё. Легаты — всё, кроме выборов.",
         color=discord.Color.dark_red(),
     )
 
