@@ -1743,19 +1743,17 @@ def last_fights(n: int = 5) -> str:
 
 
 def panel_embed() -> discord.Embed:
-    e = discord.Embed(
-        title="🏟️ КОЛИЗЕЙ",
-        description="**Дуэль:** бой один на один\n"
-                    "**Бой со львом:** за победу роль «Гладиатор»\n"
-                    "**Своя игра:** 10 вопросов о Риме",
-        color=discord.Color.dark_red(),
-    )
+    """Порядок (Павел, 2026-12-31): итог последнего боя, последние бои, в самом низу, над кнопками, чем заняться."""
+    parts = []
     if result := last_result():
-        e.description = f"### Итог последнего боя\n{result}\n### Чем заняться\n{e.description}"
-    fights = last_fights()
-    if fights:   # всегда на виду (Павел, 2026-12-30); новый бой — панель правится на месте
-        e.description += f"\n### Последние бои\n{fights}"
-    return e
+        parts.append(f"### Итог последнего боя\n{result}")
+    if fights := last_fights():   # всегда на виду (Павел, 2026-12-30); новый бой — панель правится на месте
+        parts.append(f"### Последние бои\n{fights}")
+    parts.append(("### Чем заняться\n" if parts else "")
+                 + "**Дуэль:** бой один на один\n"
+                   "**Бой со львом:** за победу роль «Гладиатор»\n"
+                   "**Своя игра:** 10 вопросов о Риме")
+    return discord.Embed(title="🏟️ КОЛИЗЕЙ", description="\n".join(parts), color=discord.Color.dark_red())
 
 
 class Colosseum(commands.Cog):
