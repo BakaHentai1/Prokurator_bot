@@ -1765,7 +1765,7 @@ async def t_pictures():
     make = lambda: {"embed": C.panel_embed()}
     old_log, lion = C.load_log, {"ts": 1, "kind": "lion", "a": "[=Л=] Марк", "b": "Лев", "rounds": 4}
     try:   # картинка и итог — по последнему бою, меняются одной правкой (Павел, 2026-12-31)
-        for rows, art, words in (([], "arena", ""), ([lion | {"winner": "a", "score": "35:0 HP", "art": "lion_win2"}], "lion_win2", "здоровья: 35"),
+        for rows, art, words in (([], "arena", ""), ([lion | {"winner": "a", "score": "35:0 HP", "a_cls": "🕸️", "b_cls": "🦁", "art": "lion_win2"}], "lion_win2", "**Марк**, Ретиарий\n🟨🟨🟨🟨⬛⬛⬛⬛⬛⬛ **35**/95\n\n**Лев**\n"),
                                  ([lion | {"winner": "b"}], "lion_lose", "**Лев** побеждает **Марк**"),
                                  ([lion | {"winner": None}, {"ts": 2, "kind": "league", "name": "x", "winner": None}], "arena", "Ничья")):
             C.load_log = lambda: rows

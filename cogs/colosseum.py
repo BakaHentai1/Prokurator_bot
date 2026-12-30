@@ -258,19 +258,23 @@ def panel_art() -> str:
 
 
 def last_result() -> str:
-    """Итог последнего боя под картинкой панели: кто победил, что на картинке, сколько здоровья осталось."""
+    """Итог последнего боя под картинкой панели: кто победил, что на картинке, полоски здоровья обоих (Павел, 2026-12-31)."""
     r = last_fight()
     if r is None:
         return ""
     a, b = (r[k] if r.get("kind") == "lion" and k == "b" else discord.utils.escape_markdown(short(r[k])) for k in "ab")
-    if not r.get("winner"):
-        return f"**{a}** и **{'лев' if r.get('kind') == 'lion' else b}** бьются до конца, но победителя нет. Ничья."
-    won, lost = (a, b) if r["winner"] == "a" else (b, a)
-    lines = [won_line(won, lost, r["rounds"]) if r.get("rounds") else fight_line(r) + ".", SCENES.get(panel_art(), "")]
+    if r.get("winner"):
+        won, lost = (a, b) if r["winner"] == "a" else (b, a)
+        lines = [won_line(won, lost, r["rounds"]) if r.get("rounds") else fight_line(r) + ".", SCENES.get(panel_art(), "")]
+    else:
+        lines = [f"**{a}** и **{'лев' if r.get('kind') == 'lion' else b}** бьются до конца, но победителя нет. Ничья."]
+    lines = [x for x in lines if x]
     hp = re.match(r"(\d+):(\d+)", r.get("score") or "")
-    if hp:
-        lines.append(f"У победителя осталось здоровья: {hp[1] if r['winner'] == 'a' else hp[2]}")
-    return "\n".join(x for x in lines if x)
+    for name, left, mark in zip((a, b), hp.groups() if hp else (), (r.get("a_cls"), r.get("b_cls"))):
+        cls = next((c for c in (*G.CLASSES.values(), G.LION) if c["emoji"] == mark), None)
+        if cls is not None:
+            lines += ["", f"**{name}**" + ("" if cls is G.LION else f", {cls['name']}"), G.bar(int(left), cls["hp"])]
+    return "\n".join(lines)
 
 
 async def panel_picture(thread, make) -> bool:
