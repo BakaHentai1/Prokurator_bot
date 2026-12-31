@@ -1,6 +1,6 @@
 """🗺 «Табула» — карта фронта из официального War API Foxhole (отрисовка — cogs/mapdraw.py). Перенесена из TRIBUNUS.
 
-Одно сообщение в канале «Табула»: города и постройки обеих сторон, линия фронта, бои за час и за сутки, метки
+Одно сообщение в канале «Табула» (после Консулата): города и постройки обеих сторон, линия фронта, бои за час и за сутки, метки
 легионеров. Проверка раз в 15 минут, картинка перерисовывается, только когда что-то изменилось (телефон).
 Кнопки: слои, приблизить гекс, метка, убрать метку, обновить.
 Склады на общей карте не показываются: Секретариум открыт не всем легионерам. Их видит только тот, у кого есть
@@ -740,15 +740,51 @@ def signature(data, embed):
     return hashlib.sha1(blob.encode()).hexdigest()
 
 
+PLACE = 2   # 1 — под чатом Легиона, 2 — под Консулатом и со значком (Павел, 2026-12-31)
+
+
+def styled(neighbour: str) -> str:
+    """«🗺️табула» с тем же разделителем между значком и словом, что у соседнего канала («📜・консулат»)."""
+    lead = re.match(r"[\W_]*", neighbour).group()
+    gap = "".join(c for c in lead if c not in "\ufe0f\u200d\u20e3" and unicodedata.category(c) not in ("So", "Sk")
+                  or 0x2500 <= ord(c) <= 0x257F)
+    return f"🗺️{gap}{CHANNEL_NAME}"
+
+
+async def settle(ch, consulate) -> None:
+    """Один раз: значок и место сразу после Консулата. Права канала не меняются. Не вышло — повторит позже."""
+    from cogs import holiday
+    state = holiday.load() or {}
+    near = state.get(str(consulate.id), {})
+    festive = near.get("state") == "on" and consulate.name == near["now"]   # соседи сейчас со снежинкой
+    was = styled(near["was"] if festive else consulate.name)
+    now = holiday.FLAKE + was if festive else was
+    try:
+        if ch.name != now:
+            await ch.edit(name=now, reason="Значок карты")
+        await ch.move(after=consulate, category=consulate.category, sync_permissions=False,
+                      reason="Карта фронта — после Консулата")
+    except discord.HTTPException as e:
+        log.warning("«Табула» не переставлена: %s", e)
+        return
+    if festive:   # после праздников снежинка снимется вместе со всеми
+        state[str(ch.id)] = {"was": was, "now": now, "state": "on"}
+        holiday.save(state)
+    store.put("map_place", PLACE)
+
+
 async def map_channel(client):
-    """Канал «Табула»: сразу под чатом Легиона, видят легионеры и все, кто выше, пишет только бот (выбор Павла,
+    """Канал «Табула»: сразу под Консулатом, видят легионеры и все, кто выше, пишет только бот (выбор Павла,
     2026-12-31). Создаётся один раз; удалили вручную — сам не возвращается (снять: убрать map_channel из extras.json)."""
     cid = store.get("map_channel")
+    chat = client.get_channel(config.CONSULATE_CHANNEL_ID or 0)
     if cid:
-        return client.get_channel(cid)
-    chat = client.get_channel(config.LEGION_CHAT_CHANNEL_ID or 0)
+        ch = client.get_channel(cid)
+        if ch is not None and chat is not None and store.get("map_place") != PLACE:
+            await settle(ch, chat)
+        return ch
     if not isinstance(chat, discord.TextChannel):
-        log.warning("Чат Легиона не найден — «Табулу» ставить некуда")
+        log.warning("Консулат не найден — «Табулу» ставить некуда")
         return None
     guild = chat.guild
     ids = (config.MEMBER_ROLE_ID, config.FABRUM_ROLE_ID, config.CENTURION_ROLE_ID, config.LEGATE_ROLE_ID,
@@ -769,10 +805,7 @@ async def map_channel(client):
         log.error("Канал «Табула» не создан: %s", e)
         return None
     store.put("map_channel", ch.id)
-    try:
-        await ch.move(after=chat, reason="Карта фронта — под чатом Легиона")
-    except discord.HTTPException as e:
-        log.warning("«Табула» осталась внизу раздела: %s", e)
+    await settle(ch, chat)
     return ch
 
 

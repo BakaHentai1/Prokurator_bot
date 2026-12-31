@@ -1952,6 +1952,31 @@ async def t_map():
         assert m["id"] == 1 and WM.marks()[0]["author"] == 5
         assert (await WM.place_map("Deadlands G5k3", "Штурм")).getvalue()[:2] == b"\xff\xd8"
         assert WM.render_zoom("Deadlands", []).getvalue()[:2] == b"\xff\xd8"
+        # значок и место: один раз, в стиле соседа, снежинка потом снимется
+        import cogs.holiday as HO
+        old_file, HO.STATE_FILE = HO.STATE_FILE, TMP / "ny.json"
+        assert WM.styled("📜консулат") == "🗺️табула" and WM.styled("📜・консулат") == "🗺️・табула"
+        assert WM.styled("🏛️│консулат") == "🗺️│табула" and WM.styled("консулат") == "🗺️табула"
+
+        class Cons(Text):
+            category = "раздел"
+        cons = Cons("❅📜・консулат")
+        F.chans[cons.id] = cons
+        config.CONSULATE_CHANNEL_ID = cons.id
+        HO.save({str(cons.id): {"was": "📜・консулат", "now": cons.name, "state": "on"}})
+        did = []
+
+        async def ch_edit(name, reason):
+            did.append(name)
+            ch.name = name
+
+        async def ch_move(**k):
+            did.append((k["after"], k["category"], k["sync_permissions"]))
+        ch.edit, ch.move = ch_edit, ch_move
+        assert await WM.map_channel(cl) is ch and await WM.map_channel(cl) is ch
+        assert did == ["❅🗺️・табула", (cons, "раздел", False)], did
+        assert HO.load()[str(ch.id)] == {"was": "🗺️・табула", "now": "❅🗺️・табула", "state": "on"}
+        HO.STATE_FILE, config.CONSULATE_CHANNEL_ID = old_file, 0
         F.chans.clear()                            # канал удалили вручную — второй не создаём
         assert await WM.map_channel(cl) is None
     finally:
