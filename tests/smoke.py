@@ -1847,6 +1847,288 @@ async def t_names():
         C.names.clear()
 
 
+@check("Операции: отмена только после «Да», возврат, правка (и через Новый год), итог — в карточке")
+async def t_ops():
+    import time as _t
+    import cogs.operations as OP
+    import cogs.store as ST
+    ST.FILE = TMP / "extras.json"
+    ST.forget_cache()
+    old = OP.db, OP.archive, OP.is_admin, config.LEGION_CHAT_CHANNEL_ID
+    OP.db = OP.DB(TMP / "ops_test.db")
+    OP.is_admin = lambda m: False
+
+    async def no_archive(*a, **k):
+        pass
+    OP.archive = no_archive
+    try:
+        chat = Text("легион")
+        F.chans[chat.id] = chat
+        config.LEGION_CHAT_CHANNEL_ID = chat.id
+        cl, boss, other = F.client(), types.SimpleNamespace(id=7, mention="@7"), types.SimpleNamespace(id=8)
+        start = int(_t.time()) + 7200
+        oid = OP.db.create({"title": "Штурм", "task": "", "place": "Deadlands", "image": "", "starts_at": start,
+                            "creator_id": 7})
+        OP.db.set(oid, channel_id=1, message_id=2)
+        OP.db.answer(oid, 9, "going")
+        card = await Text("консулат").send("карточка")
+        edits = []
+
+        async def edit(**k):
+            edits.append(k)
+        card.edit = edit
+        acts = [o.value for o in OP.op_view(OP.db.get(oid)).children[-1].item.options]
+        assert acts == ["edit", "att", "result", "cancel"]
+        i = inter(other, cl, message=card)
+        await OP.ask_cancel(i, oid)
+        assert "⛔" in i.response.sent[0][1][0]
+        await OP.ask_cancel(inter(boss, cl, message=card), oid)
+        assert OP.db.get(oid)["status"] == "open" and not chat.msgs      # одно нажатие ничего не ломает
+        await OP.cancel_op(inter(boss, cl, message=card), oid, card)
+        assert OP.db.get(oid)["status"] == "cancelled" and len(chat.msgs) == 1 and "<@9>" in chat.msgs[0].content
+        assert edits[-1]["view"].children[0].item.label == "Вернуть операцию"
+        await OP.restore_op(inter(boss, cl, message=card), oid)
+        assert OP.db.get(oid)["status"] == "open" and OP.db.roster(oid)["going"] == [9]
+        i = inter(boss, cl, message=card)
+        await OP.ask_result(i, oid)
+        assert "после начала" in i.response.sent[0][1][0]
+        await OP.ResultView(oid, card)._set(inter(boss, cl, message=card), "success")
+        o = OP.db.get(oid)
+        assert o["status"] == "done" and "УСПЕХ" in OP.op_embed(o).title
+        ST.forget_cache()                                             # после перезапуска итог на месте
+        assert OP.db.get(oid)["result"] == "success"
+        from datetime import datetime as D
+        at = lambda *a: int(D(*a, tzinfo=OP.local_tz()).timestamp())  # noqa: E731
+        assert OP.when_ts("01.01 18:00", at(2026, 12, 31, 20)) == at(2027, 1, 1, 18)
+        assert OP.when_ts("31.12 18:00", at(2027, 1, 1, 20)) == at(2026, 12, 31, 18)
+        try:
+            OP.when_ts("завтра", start)
+            raise AssertionError("понял «завтра»")
+        except ValueError:
+            pass
+        m = OP.EditOpModal(o)
+        assert len(m.to_dict()["components"]) == 5 and len(OP.OperationForm().to_dict()["components"]) == 5
+    finally:
+        OP.db, OP.archive, OP.is_admin, config.LEGION_CHAT_CHANNEL_ID = old
+
+
+@check("Формы: ошибка возвращает текст и кнопку, форма до перезапуска выполняется, дважды — нет (отдельный процесс)")
+async def t_forms():
+    import subprocess
+    d = tempfile.mkdtemp(prefix="prok_forms_")
+    r = subprocess.run([sys.executable, str(ROOT / "tests" / "forms_check.py"), str(ROOT), d],
+                       capture_output=True, text=True, timeout=60)
+    shutil.rmtree(d, ignore_errors=True)
+    assert r.returncode == 0 and "OK" in r.stdout, (r.stdout + r.stderr)[-2500:]
+
+
+@check("Табула: места, метки, картинка, одно сообщение; склады на общей карте не видны")
+async def t_map():
+    import cogs.store as ST
+    import cogs.warmap as WM
+    ST.FILE = TMP / "extras.json"
+    ST.forget_cache()
+    items = [{"x": .5, "y": .5, "iconType": 57, "teamId": "COLONIALS", "flags": 1},
+             {"x": .3, "y": .6, "iconType": 57, "teamId": "WARDENS", "flags": 0}]
+
+    async def load(shard):
+        WM.API.static = {"Deadlands": [{"text": "Abandoned Ward", "x": .25, "y": .4, "mapMarkerType": "Major"}]}
+        WM.API.dynamic = {"1:Deadlands": items}
+        return {"warNumber": 1}, {"Deadlands": items}, 0
+    old, WM.API.load, WM._lock = WM.API.load, load, asyncio.Lock()
+    try:
+        ch = Text("табула")
+        F.chans[ch.id] = ch
+        ST.put("map_channel", ch.id)
+        cl = F.client()
+        new_wh("general", "Бункер")
+        new_wh("officer", "Тайный")
+        await WM.refresh(cl)
+        await WM.refresh(cl)                       # ничего не изменилось — не рисуем
+        assert len(ch.msgs) == 1 and not [e for e in F.log if e[0] == "edit"], F.log
+        assert "Бункер" not in str(ch.msgs[0].embed.to_dict()) and "Тайный" not in str(ch.msgs[0].embed.to_dict())
+        assert WM.parse_place("Deadlands / Abandoned Ward")[1:3] == (.25, .4) and WM.parse_place("баня") is None
+        m = WM.add_mark(kind="rally", hex="Deadlands", x=.5, y=.5, place="", note="", author=5)
+        assert m["id"] == 1 and WM.marks()[0]["author"] == 5
+        assert (await WM.place_map("Deadlands G5k3", "Штурм")).getvalue()[:2] == b"\xff\xd8"
+        assert WM.render_zoom("Deadlands", []).getvalue()[:2] == b"\xff\xd8"
+        F.chans.clear()                            # канал удалили вручную — второй не создаём
+        assert await WM.map_channel(cl) is None
+    finally:
+        WM.API.load = old
+
+
+def role_ns(i, name=""):
+    return types.SimpleNamespace(id=i, name=name)
+
+
+@check("Защита: Сенатора выдаёт только владелец, Консула — и Сенаторы, бот — всех; чужое снимается, тексты в журнале")
+async def t_guard():
+    import cogs.guard as GU
+    import cogs.store as ST
+    ST.FILE = TMP / "extras.json"
+    ST.forget_cache()
+    GU.db = GU.DB(TMP / "audit.db")
+    config.PRINCEPS_ROLE_ID, config.SENATE_ROLE_ID, config.CONSUL_ROLE_ID = 50, 54, 53
+    removed = []
+
+    class M:
+        def __init__(self, i, *roles):
+            self.id, self.roles = i, [role_ns(r) for r in roles]
+
+        async def remove_roles(self, r, reason=None):
+            removed.append((self.id, r.id))
+    people = {1: M(1), 2: M(2, 54), 3: M(3, 53), 9: M(9)}
+    g = types.SimpleNamespace(id=1, owner_id=1, me=types.SimpleNamespace(id=999), get_member=people.get,
+                              get_role=lambda i: role_ns(i), audit_logs=None)
+    ch = Text("логи")
+    F.chans[ch.id] = ch
+    ST.put("log_channel", ch.id)
+    cl = F.client(g)
+    cog = GU.Guard.__new__(GU.Guard)
+    cog.bot, cog.counts = cl, {}
+
+    def entry(who, rid):
+        return types.SimpleNamespace(guild=g, action=GU.A.member_role_update, user_id=who, target=types.SimpleNamespace(id=9),
+                                     changes=types.SimpleNamespace(after=types.SimpleNamespace(roles=[role_ns(rid)])))
+    for who, rid, bad in ((1, 54, 0), (999, 54, 0), (2, 54, 1), (2, 53, 0), (3, 53, 1), (3, 50, 1), (3, 52, 0), (2, 50, 1)):
+        removed.clear()
+        await cog.on_audit_log_entry_create(entry(who, rid))
+        assert len(removed) == bad, (who, rid, removed)
+    assert len(ch.msgs) == 4 and ch.msgs[0].view.children[0].item.label == "Вернуть роль"
+
+    async def audit(limit, action):
+        for x in ():
+            yield x
+    g.audit_logs = audit
+    GU.db.save(5, 77, 9, "Гай", "секрет", "[]", 100)
+    p = types.SimpleNamespace(guild_id=1, channel_id=77, message_id=5, data={"content": "секрет!"})
+    await cog.on_raw_message_edit(p)
+    await cog.on_raw_message_delete(p)
+    await cog.on_raw_message_delete(p)      # второй раз писать нечего
+    assert len(ch.msgs) == 6 and "секрет!" in ch.msgs[5].embed.description and "сам автор" in ch.msgs[5].embed.description
+    GU.db.save(6, 77, 9, "Гай", "старое", "[]", 100)
+    GU.db.prune()
+    assert GU.db.get(6) is None
+    from cogs import backup
+    assert "audit.db" in backup.SKIP
+
+
+@check("Голосовые: «+ Создать канал» один, рядом с открытыми легионерам; свой канал создаётся и пустой удаляется")
+async def t_voice():
+    import cogs.store as ST
+    import cogs.voice as V
+    ST.FILE = TMP / "extras.json"
+    ST.forget_cache()
+    config.MEMBER_ROLE_ID = 60
+    made, gone = [], []
+
+    class Ch:
+        n = 500
+
+        def __init__(self, name, cat, seen=True):
+            Ch.n += 1
+            self.id, self.name, self.category, self.members, self.overwrites = Ch.n, name, cat, [], {"права": 1}
+            self.seen = seen
+
+        def permissions_for(self, r):
+            return types.SimpleNamespace(view_channel=self.seen, connect=self.seen)
+
+        async def delete(self, reason=None):
+            gone.append(self.name)
+    secret, common = types.SimpleNamespace(), types.SimpleNamespace()
+    secret.voice_channels = [Ch(f"Сенат {i}", secret, False) for i in range(4)]
+    common.voice_channels = [Ch("Трибуна", common), Ch("Общий", common), Ch("Бой", common)]
+
+    async def create(name, category, overwrites, reason):
+        made.append(Ch(name, category))
+        made[-1].given = overwrites
+        return made[-1]
+    g = types.SimpleNamespace(id=1, categories=[secret, common], get_role=lambda i: role_ns(i),
+                              create_voice_channel=create, get_channel=lambda i: None)
+    cog = V.TempVoice(F.client(g))
+    await cog.on_ready()
+    await V.ensure_hub(g)
+    assert [c.name for c in made] == ["+ Создать канал"] and made[0].category is common
+
+    class Mem:
+        id, bot, guild, display_name = 5, False, g, "Марк"
+
+        async def move_to(self, ch, reason=None):
+            ch.members.append(self)
+    m, st = Mem(), lambda c: types.SimpleNamespace(channel=c)
+    await cog.on_voice_state_update(m, st(None), st(made[0]))
+    own = made[1]
+    assert own.name == "🔊 Марк" and own.given[m].manage_channels and ST.get("voice_temps") == [own.id]
+    own.members.clear()
+    await cog.on_voice_state_update(m, st(own), st(None))
+    assert gone == ["🔊 Марк"] and ST.get("voice_temps") == []
+
+
+@check("Тигр: мут и «Труп» на 5 минут, роли целы, через срок всё снято; владельца и ботов не трогает")
+async def t_tiger():
+    import cogs.store as ST
+    import cogs.tiger as TG
+    ST.FILE = TMP / "extras.json"
+    ST.forget_cache()
+
+    class Mem:
+        def __init__(self, i, bot=False):
+            self.id, self.bot, self.roles, self.voice, self.timed_out_until = i, bot, ["Легионер"], None, None
+
+        async def edit(self, reason=None, **k):
+            self.timed_out_until = k.get("timed_out_until")
+
+        async def add_roles(self, r, reason=None):
+            self.roles.append(r)
+
+        async def remove_roles(self, r, reason=None):
+            self.roles.remove(r)
+
+        async def send(self, text):
+            self.dm = text
+    v, corpse = Mem(5), role_ns(700, "Труп")
+    g = types.SimpleNamespace(id=1, owner_id=1, roles=[], get_member=lambda i: v if i == 5 else None,
+                              get_role=lambda i: corpse if i == 700 else None)
+
+    async def create_role(**k):
+        assert k["permissions"].value == 0
+        return corpse
+    g.create_role = create_role
+    v.guild = g
+    for m in (Mem(1), Mem(6, True)):
+        m.guild = g
+        assert "только сцена" in await TG.feed(m) and m.timed_out_until is None
+    assert "мут на 5 минут" in await TG.feed(v)
+    assert v.roles == ["Легионер", corpse] and v.timed_out_until and v.dm
+    ST.forget_cache()                          # перезапуск бота
+    TG._save(g, 5, 1)
+    await TG._finish(g, 5)
+    assert v.roles == ["Легионер"] and not ST.get("tiger_mutes")
+    for _ in range(12):
+        text, art = C.tiger_scene()
+        assert "{who}" in text and (ROOT / "assets" / "colosseum" / f"{art}.jpg").exists()
+    values = [o.value for o in C.ColosseumPanel().menu.options]
+    assert "tiger" in values
+    i = inter(types.SimpleNamespace(id=2), F.client())
+    i.guild = g
+    said = []
+    old = C.say
+
+    async def say(_, text=None, **k):
+        said.append((text, k))
+    C.say = say
+    try:
+        for uid in (2, 1):
+            i.user.id = uid
+            p = C.ColosseumPanel()
+            p.menu._values = ["tiger"]
+            await C.ColosseumPanel.menu(p, i, types.SimpleNamespace(values=["tiger"]))
+    finally:
+        C.say = old
+    assert "только Принцепс" in said[0][0] and "view" in said[1][1]
+
+
 @check("Все модули загружаются в бота")
 async def t_load():
     import subprocess

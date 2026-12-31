@@ -184,13 +184,8 @@ async def _view_error(self, interaction, error, item):
     await _report(interaction, error, f"кнопке/меню {getattr(item, 'custom_id', item)}")
 
 
-async def _modal_error(self, interaction, error):
-    await _report(interaction, error, f"окне «{self.title}»")
-
-
 def install() -> None:
     discord.ui.View.on_error = _view_error
-    discord.ui.Modal.on_error = _modal_error
     discord.InteractionResponse.send_message = _send_message
     discord.InteractionResponse.edit_message = _edit_message
     discord.InteractionResponse.defer = _defer

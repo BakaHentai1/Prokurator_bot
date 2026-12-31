@@ -1667,6 +1667,59 @@ async def finish_tournament(client: discord.Client, tid: int, winner_id: int) ->
 
 # ================= ПАНЕЛЬ =================
 
+TIGER_SCENES = [
+    "Решётка поднимается. Из тени выходит тигр — медленно, не торопясь. {who} успевает сделать ровно два шага. "
+    "Трибуны ревут. От {who} остаются только сандалии.",
+    "Песок арены ещё тёплый. {who} пытается договориться с тигром. Тигр не ведёт переговоров. Обед подан.",
+    "{who} выходит на арену с деревянным мечом и уверенным видом. Через минуту у тигра довольный вид, "
+    "а у меча — новый хозяин.",
+    "Принцепс опускает большой палец. Тигр понимает знак правильно. {who} — больше не проблема Республики.",
+    "{who} бежит три круга по арене — публика аплодирует выносливости. На четвёртом круге тигр срезает угол.",
+    "Тигр голоден третий день. {who} — первое, что попалось ему на глаза. Совпадение? Нет. Решение Сената.",
+]
+TIGER_ART = ("tiger", "tiger4", "tiger2", "tiger", "tiger3", "tiger5")   # картинка к каждой сцене, по порядку
+_tiger_last = ""
+
+
+def tiger_scene() -> tuple[str, str]:
+    """(текст, картинка): случайная сцена, картинка не та же, что в прошлый раз."""
+    global _tiger_last
+    text, art = random.choice([p for p in zip(TIGER_SCENES, TIGER_ART) if p[1] != _tiger_last])
+    _tiger_last = art
+    return text, art
+
+
+class TigerPick(discord.ui.View):
+    """Скормить тигру: выбрать жертву — сцена на арене, жертва пингуется и получает мут (cogs/tiger.py)."""
+
+    def __init__(self) -> None:
+        super().__init__(timeout=120)
+
+    @discord.ui.select(cls=discord.ui.UserSelect, placeholder="Кого скормить тигру?")
+    async def pick(self, interaction: discord.Interaction, select: discord.ui.UserSelect) -> None:
+        victim = select.values[0]
+        self.stop()
+        await interaction.response.edit_message(content="🐅 Тигр выпущен.", view=None)
+        text, art_name = tiger_scene()
+        scene = text.format(who=f"**{victim.display_name}**")
+        e = discord.Embed(title="🐅 Скормлен тигру", description=scene, color=0x8B1E1E)
+        e.set_footer(text="По воле Принцепса")
+        where = colosseum_channel(interaction.client) or interaction.channel  # в общий чат Колизея
+        try:   # громко: жертва должна получить уведомление (Павел, 2026-12-22)
+            art = framed(art_name, where, e)
+            msg = await where.send(content=victim.mention, embed=e, silent=False, **art,
+                                   allowed_mentions=discord.AllowedMentions(users=[victim]))
+            posted = f"\nСообщение с пингом: {msg.jump_url}"
+        except discord.HTTPException as err:
+            log.warning("Сцена с тигром: %s", err)
+            posted = f"\n⚠️ Сообщение в Колизей не отправилось ({err.status})."
+        if not isinstance(victim, discord.Member):
+            await interaction.edit_original_response(content="🐅 Этого человека уже нет на сервере.")
+            return
+        from cogs import tiger
+        await interaction.edit_original_response(content=f"🐅 **{victim.display_name}**: {await tiger.feed(victim)}{posted}")
+
+
 class ColosseumPanel(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
@@ -1702,6 +1755,7 @@ class ColosseumPanel(discord.ui.View):
         discord.SelectOption(label="Богачи и мой кошелёк", value="rich", emoji="💰"),
         discord.SelectOption(label="Объявить турнир (Сенат, Принцепс)", value="tournament", emoji="🦁"),
         discord.SelectOption(label="Добавить вопрос (командование)", value="addq", emoji="➕"),
+        discord.SelectOption(label="Скормить тигру (Принцепс)", value="tiger", emoji="🐅"),
     ])
     async def menu(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
         choice = select.values[0]
@@ -1734,6 +1788,11 @@ class ColosseumPanel(discord.ui.View):
                 return
             from cogs import certamen
             await interaction.response.send_modal(certamen.QuestionModal())
+        elif choice == "tiger":
+            if interaction.user.id != interaction.guild.owner_id:
+                await say(interaction, "⛔ Тигра выпускает только Принцепс.")
+                return
+            await say(interaction, "🐅 Кого скормить тигру?", view=TigerPick())
 
 
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")

@@ -25,6 +25,7 @@ log = logging.getLogger("backup")
 
 BACKUP_EVERY_HOURS = 24
 STATE_FILE = config.DATA_DIR / "backup_state.json"
+SKIP = ("audit.db", "forms.db", "warmap_static.json", "warmap_changes.json")   # чужая переписка и то, что соберётся само
 
 
 def last_backup() -> float:
@@ -45,7 +46,7 @@ def build_archive() -> tuple[io.BytesIO, list[str]]:
     names = []
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(config.DATA_DIR.glob("*")):
-            if not path.is_file() or path.name == STATE_FILE.name or path.name.endswith(("-wal", "-shm")):
+            if not path.is_file() or path.name in (STATE_FILE.name, *SKIP) or path.name.endswith(("-wal", "-shm")):
                 continue
             if path.suffix == ".db":
                 # Копия через backup API — целая, даже если бот сейчас пишет в базу

@@ -10,12 +10,15 @@
   (LEGION_CHAT_CHANNEL_ID).
 - Через 3 часа после начала запись закрывается, итоговый список уходит в «Архивариум».
 - После начала командир отмечает реальную явку кнопкой «Явка» — она идёт в профиль.
-- Данные хранятся в отдельном файле data/operations.db.
+- Служебное — в меню «Управление операцией…»: редактировать, явка, итог, отменить (с подтверждением).
+  Отменённую можно вернуть кнопкой под карточкой.
+- Данные хранятся в отдельном файле data/operations.db; итог и мини-карта — в data/extras.json (база не менялась).
 """
+import io
 import logging
 import sqlite3
 import time
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -24,6 +27,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from cogs import store
 from cogs.util import connect_db
 from cogs.consulate import archive, is_admin, out_channel
 
@@ -42,6 +46,17 @@ STATUS_TITLES = {"open": "", "cancelled": " · ОТМЕНЕНА", "done": " · �
 
 
 # ---------- база ----------
+
+def extra(oid: int) -> dict:
+    """{"result": "success" | "fail" | "", "map": 0 | 1} — чего нет в базе."""
+    return {"result": "", "map": 0, **store.get("op_extra", {}).get(str(oid), {})}
+
+
+def set_extra(oid: int, **fields) -> None:
+    data = store.get("op_extra", {})
+    data[str(oid)] = {**data.get(str(oid), {}), **fields}
+    store.put("op_extra", data)
+
 
 class DB:
     def __init__(self, path: Path) -> None:
@@ -93,7 +108,7 @@ class DB:
 
     def get(self, oid: int) -> Optional[dict]:
         row = self.conn.execute("SELECT * FROM operations WHERE id = ?", (oid,)).fetchone()
-        return dict(row) if row else None
+        return {**dict(row), **extra(oid)} if row else None
 
     def set(self, oid: int, **fields) -> None:
         cols = ", ".join(f"{k} = ?" for k in fields)
@@ -104,7 +119,13 @@ class DB:
         rows = self.conn.execute(
             "SELECT * FROM operations WHERE status = 'open' AND message_id IS NOT NULL ORDER BY starts_at"
         )
-        return [dict(r) for r in rows]
+        return [{**dict(r), **extra(r["id"])} for r in rows]
+
+    def recent_cancelled(self, since: float) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM operations WHERE status = 'cancelled' AND message_id IS NOT NULL AND starts_at >= ?",
+            (since,))
+        return [{**dict(r), **extra(r["id"])} for r in rows]
 
     def answer(self, oid: int, user_id: int, answer: str) -> Optional[str]:
         row = self.conn.execute("SELECT answer FROM responses WHERE op_id = ? AND user_id = ?", (oid, user_id)).fetchone()
@@ -194,10 +215,18 @@ def op_embed(o: dict) -> discord.Embed:
     came = db.attended(o["id"])
     if came:
         lines.append(f"🎖️ Пришли **{len(came)}** {_mentions(came)}")
-    e = discord.Embed(title=f"⚔️ {o['title']}{STATUS_TITLES[status]}", description="\n".join(lines)[:4000],
-                      color=color)
-    if o["image"]:
-        e.set_image(url=o["image"])
+    result = o.get("result") or ""
+    title = f"⚔️ {o['title']}" + ({"success": " · УСПЕХ", "fail": " · ПРОВАЛ"}.get(result) or STATUS_TITLES[status])
+    if result == "success":
+        color = discord.Color.dark_green()
+    e = discord.Embed(title=title, description="\n".join(lines)[:4000], color=color)
+    shot = o["image"] if (o["image"] or "").startswith(("http://", "https://", "attachment://")) else ""
+    if shot:                  # свой скрин — крупно, мини-карта места (если галочка) — маленькой справа
+        e.set_image(url=shot)
+        if o.get("map"):
+            e.set_thumbnail(url="attachment://op.jpg")
+    elif o.get("map"):
+        e.set_image(url="attachment://op.jpg")
     return e
 
 
@@ -217,25 +246,66 @@ class OpButton(discord.ui.DynamicItem[discord.ui.Button], template=r"op:(?P<oid>
         if self.act == "att":
             await open_attendance(interaction, self.oid)
         elif self.act == "cancel":
-            await cancel_op(interaction, self.oid)
+            await ask_cancel(interaction, self.oid)
+        elif self.act == "restore":
+            await restore_op(interaction, self.oid)
+        elif self.act == "result":
+            await ask_result(interaction, self.oid)
         elif self.act in ANSWERS:
             await respond(interaction, self.oid, self.act)
 
 
+MENU = {   # служебное — под катом, в меню «Управление операцией…»
+    "edit": ("Редактировать", "✏️"),
+    "att": ("Явка", "📋"),
+    "result": ("Итог операции", "🏁"),
+    "cancel": ("Отменить операцию", "🚫"),
+}
+
+
+class OpMenu(discord.ui.DynamicItem[discord.ui.Select], template=r"opm:(?P<oid>[0-9]+)"):
+    def __init__(self, oid: int, acts=tuple(MENU)) -> None:
+        self.oid = oid
+        options = [discord.SelectOption(label=MENU[a][0], value=a, emoji=MENU[a][1]) for a in acts]
+        super().__init__(discord.ui.Select(custom_id=f"opm:{oid}", placeholder="Управление операцией…",
+                                           options=options, row=1))
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Select, match, /):
+        return cls(int(match["oid"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        act = self.item.values[0] if self.item.values else ""
+        if act == "edit":
+            await open_edit(interaction, self.oid)
+        elif act == "att":
+            await open_attendance(interaction, self.oid)
+        elif act == "result":
+            await ask_result(interaction, self.oid)
+        elif act == "cancel":
+            await ask_cancel(interaction, self.oid)
+
+
 def op_view(o: dict) -> discord.ui.View:
-    """Одна строка: три ответа и две маленькие служебные кнопки (📋 явка, 🚫 отмена)."""
+    """Видны только ответы (приду / опоздаю / не приду); остальное — в меню под ними."""
     view = discord.ui.View(timeout=None)
     for key, (emoji, label, _, style) in ANSWERS.items():
         view.add_item(OpButton(o["id"], key, label, emoji, style, row=0))
-    view.add_item(OpButton(o["id"], "att", None, "📋", discord.ButtonStyle.secondary, row=0))
-    view.add_item(OpButton(o["id"], "cancel", None, "🚫", discord.ButtonStyle.secondary, row=0))
+    view.add_item(OpMenu(o["id"]))
+    return view
+
+
+def cancelled_view(o: dict) -> discord.ui.View:
+    """Отменённая операция: можно вернуть (если отменили по ошибке)."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(OpButton(o["id"], "restore", "Вернуть операцию", "↩️", discord.ButtonStyle.secondary))
     return view
 
 
 def done_view(o: dict) -> discord.ui.View:
     """После закрытия записи остаётся только кнопка явки."""
     view = discord.ui.View(timeout=None)
-    view.add_item(OpButton(o["id"], "att", "Явка", "📋", discord.ButtonStyle.secondary))
+    view.add_item(OpMenu(o["id"], ("edit", "att") + (() if o.get("result") else ("result",))))
     return view
 
 
@@ -355,20 +425,130 @@ async def legion_chat(client: discord.Client, fallback_id: int) -> Optional[disc
         return None
 
 
-async def cancel_op(interaction: discord.Interaction, oid: int) -> None:
+class ResultView(discord.ui.View):
+    """Итог операции: успех или провал — меняется только карточка, отдельных сообщений нет."""
+
+    def __init__(self, oid: int, card: discord.Message) -> None:
+        super().__init__(timeout=180)
+        self.oid, self.card = oid, card
+
+    async def _set(self, interaction: discord.Interaction, result: str) -> None:
+        self.stop()
+        o = db.get(self.oid)
+        if o is None or o["status"] == "cancelled":
+            return await interaction.response.edit_message(content="Операция отменена.", view=None)
+        db.set(self.oid, status="done")
+        set_extra(self.oid, result=result)
+        o = db.get(self.oid)
+        await interaction.response.edit_message(content="Итог записан.", view=None)
+        try:
+            await self.card.edit(embed=op_embed(o), view=done_view(o))
+        except discord.HTTPException:
+            pass
+        await archive(interaction.client, f"🏁 <t:{int(time.time())}:f> · {interaction.user.mention}: итог операции "
+                      f"№{o['id']} «{o['title']}» — {'успех' if result == 'success' else 'провал'} · {op_link(o)}")
+
+    @discord.ui.button(label="Успех", emoji="🏆", style=discord.ButtonStyle.success)
+    async def success(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self._set(interaction, "success")
+
+    @discord.ui.button(label="Провал", emoji="✖️", style=discord.ButtonStyle.danger)
+    async def fail(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self._set(interaction, "fail")
+
+
+async def ask_result(interaction: discord.Interaction, oid: int) -> None:
+    o = db.get(oid)
+    if o is None or o["status"] == "cancelled":
+        await interaction.response.send_message("Операция отменена.", ephemeral=True)
+        return
+    if not can_mark(interaction.user, o):
+        await interaction.response.send_message("⛔ Итог ставит командир операции.", ephemeral=True)
+        return
+    if time.time() < o["starts_at"]:
+        await interaction.response.send_message("Итог можно записать после начала операции.", ephemeral=True)
+        return
+    if o.get("result"):
+        await interaction.response.send_message("Итог уже записан.", ephemeral=True)
+        return
+    await interaction.response.send_message(
+        f"Как прошла операция **{o['title']}**? Итог появится в карточке.",
+        view=ResultView(oid, interaction.message), ephemeral=True)
+
+
+class ConfirmCancel(discord.ui.View):
+    """Отмена — только после подтверждения: случайное нажатие ничего не ломает."""
+
+    def __init__(self, oid: int, card: discord.Message) -> None:
+        super().__init__(timeout=120)
+        self.oid, self.card = oid, card
+
+    @discord.ui.button(label="Да, отменить", emoji="🚫", style=discord.ButtonStyle.danger)
+    async def yes(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.stop()
+        await cancel_op(interaction, self.oid, self.card)
+
+    @discord.ui.button(label="Нет, оставить", style=discord.ButtonStyle.secondary)
+    async def no(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.edit_message(content="Операция остаётся.", view=None)
+
+
+def may_cancel(member, o: dict) -> bool:
+    return member.id == o["creator_id"] or is_admin(member)
+
+
+async def ask_cancel(interaction: discord.Interaction, oid: int) -> None:
     o = db.get(oid)
     if o is None or o["status"] != "open":
         await interaction.response.send_message("Операция уже закрыта.", ephemeral=True)
         return
-    if interaction.user.id != o["creator_id"] and not is_admin(interaction.user):
+    if not may_cancel(interaction.user, o):
         await interaction.response.send_message(
-            "⛔ Отменить операцию может только её командир или администратор.", ephemeral=True
-        )
+            "⛔ Отменить операцию может только её командир или администратор.", ephemeral=True)
+        return
+    await interaction.response.send_message(
+        f"Точно отменить операцию **{o['title']}**?",
+        view=ConfirmCancel(oid, interaction.message), ephemeral=True)
+
+
+async def restore_op(interaction: discord.Interaction, oid: int) -> None:
+    """Вернуть отменённую операцию: до начала — снова открыта запись, после — «завершена» (явка сохраняется)."""
+    o = db.get(oid)
+    if o is None or o["status"] != "cancelled":
+        await interaction.response.send_message("Операция не отменена.", ephemeral=True)
+        return
+    if not may_cancel(interaction.user, o):
+        await interaction.response.send_message(
+            "⛔ Вернуть операцию может только её командир или администратор.", ephemeral=True)
+        return
+    status = "open" if time.time() < o["starts_at"] + 3600 else "done"
+    db.set(oid, status=status)
+    o = db.get(oid)
+    await interaction.response.edit_message(embed=op_embed(o), view=op_view(o) if status == "open" else done_view(o))
+    await interaction.followup.send("↩️ Операция возвращена." + ("" if status == "open" else
+                                    " Она уже прошла — отмечена завершённой, явка сохранена."), ephemeral=True)
+    await archive(interaction.client,
+                  f"↩️ <t:{int(time.time())}:f> · {interaction.user.mention} вернул операцию №{oid} "
+                  f"«{o['title']}» · {op_link(o)}")
+
+
+async def cancel_op(interaction: discord.Interaction, oid: int, card: discord.Message) -> None:
+    o = db.get(oid)
+    if o is None or o["status"] != "open":
+        await interaction.response.edit_message(content="Операция уже закрыта.", view=None)
+        return
+    if not may_cancel(interaction.user, o):
+        await interaction.response.edit_message(content="⛔ Нет прав.", view=None)
         return
     db.set(oid, status="cancelled")
     o = db.get(oid)
-    await interaction.response.edit_message(embed=op_embed(o), view=None)
-    await interaction.followup.send("🚫 Операция отменена.", ephemeral=True)
+    await interaction.response.edit_message(content="🚫 Операция отменена. Если по ошибке — «Вернуть операцию» "
+                                                    "под карточкой.", view=None)
+    try:
+        await card.edit(embed=op_embed(o), view=cancelled_view(o))
+    except discord.HTTPException:
+        pass
 
     roster = db.roster(oid)
     notify = roster["going"] + roster["late"]
@@ -432,25 +612,110 @@ class OperationForm(discord.ui.Modal, title="Новая операция"):
                                              placeholder="Например: Штурм Abandoned Ward")
         self.place = discord.ui.TextInput(label="Место (гекс / регион)", max_length=100, required=False,
                                           placeholder="Например: Deadlands / Abandoned Ward")
-        self.task = discord.ui.TextInput(label="Задача и сбор", style=discord.TextStyle.paragraph, max_length=1500,
+        self.task = discord.ui.TextInput(label="Цели и задачи", style=discord.TextStyle.paragraph, max_length=1500,
                                          required=False, placeholder="Что делаем, где сбор, что взять с собой")
-        self.image = discord.ui.TextInput(label="Ссылка на картинку (необязательно)", max_length=400,
-                                          required=False, placeholder="https://…")
-        for item in (self.op_title, self.place, self.task, self.image):
+        self.shot = discord.ui.FileUpload(required=False, max_values=1)
+        self.show_map = discord.ui.Checkbox(default=False)
+        for item in (self.op_title, self.place, self.task):
             self.add_item(item)
+        self.add_item(discord.ui.Label(text="Скрин карты (необязательно)", description="Картинка с телефона",
+                                       component=self.shot))
+        self.add_item(discord.ui.Label(text="Показать место на карте",
+                                       description="В «Месте» — гекс и город или квадрат: Deadlands G5k3",
+                                       component=self.show_map))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not can_create_op(interaction.user):
             await interaction.response.send_message("⛔ Операции объявляют Принцепс, Консулы, Сенат и Легаты.",
                                                     ephemeral=True)
             return
-        image = self.image.value.strip()
-        if image and not image.startswith(("http://", "https://")):
-            image = ""
         draft = {"title": self.op_title.value.strip(), "task": self.task.value.strip(),
-                 "place": self.place.value.strip(), "image": image}
+                 "place": self.place.value.strip(), "image": "", "map": 1 if self.show_map.value else 0}
+        shot = await read_shot(self.shot.values or [])
+        if shot:
+            draft["shot"] = shot
         view = OpSetupView(draft)
         await interaction.response.send_message(view.summary(), view=view, ephemeral=True)
+
+
+def when_ts(text: str, near: int) -> int:
+    """«12.12 18:00» → время; год — тот, при котором дата ближе всего к прежнему началу (31.12 ↔ 01.01)."""
+    year, found = datetime.fromtimestamp(near, local_tz()).year, []
+    for y in (year - 1, year, year + 1):
+        try:
+            found.append(datetime.strptime(f"{text.strip()} {y}", "%d.%m %H:%M %Y").replace(tzinfo=local_tz()))
+        except ValueError:   # 29.02 бывает не каждый год
+            pass
+    if not found:
+        raise ValueError(text)
+    return int(min(found, key=lambda d: abs(d.timestamp() - near)).timestamp())
+
+
+class EditOpModal(discord.ui.Modal, title="Редактировать операцию"):
+    def __init__(self, o: dict) -> None:
+        super().__init__()
+        self.oid = o["id"]
+        self.op_title = discord.ui.TextInput(label="Название", max_length=100, default=o["title"])
+        self.place = discord.ui.TextInput(label="Место (гекс / регион)", max_length=100, required=False,
+                                          default=o["place"] or None)
+        self.task = discord.ui.TextInput(label="Цели и задачи", style=discord.TextStyle.paragraph, max_length=1500,
+                                         required=False, default=o["task"] or None)
+        start = datetime.fromtimestamp(o["starts_at"], local_tz()).strftime("%d.%m %H:%M")
+        self.when = discord.ui.TextInput(label="Начало (ДД.ММ ЧЧ:ММ)", max_length=11, default=start,
+                                         placeholder="12.12 18:00")
+        self.shot = discord.ui.FileUpload(required=False, max_values=1)
+        for item in (self.op_title, self.place, self.task, self.when):
+            self.add_item(item)
+        self.add_item(discord.ui.Label(text="Новый скрин карты (необязательно)",
+                                       description="Не трогай — останется прежний", component=self.shot))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        o = db.get(self.oid)
+        if o is None:
+            return await interaction.response.send_message("Операция не найдена.", ephemeral=True)
+        fields = {"title": self.op_title.value.strip() or o["title"], "place": self.place.value.strip(),
+                  "task": self.task.value.strip()}
+        shot = await read_shot(self.shot.values or [])
+        if shot:
+            fields["image"] = f"attachment://{shot[1]}"
+        try:
+            new = when_ts(self.when.value, o["starts_at"])
+            if new // 60 != o["starts_at"] // 60:
+                fields.update(starts_at=new, reminded=0)
+        except ValueError:
+            return await interaction.response.send_message("Время не понял. Пиши так: 12.12 18:00", ephemeral=True)
+        place_changed = fields["place"] != (o["place"] or "")
+        db.set(self.oid, **fields)
+        o = db.get(self.oid)
+        view = op_view(o) if o["status"] == "open" else done_view(o) if o["status"] == "done" else cancelled_view(o)
+        kwargs = {"embed": op_embed(o), "view": view}
+        if shot or (o.get("map") and place_changed):
+            keep = [a for a in (interaction.message.attachments if interaction.message else [])]
+            files = []
+            if o.get("map") and place_changed:
+                mapfile = await op_map_file(o)
+                if mapfile is None:
+                    set_extra(self.oid, map=0)
+                    o = db.get(self.oid)
+                else:
+                    files.append(mapfile)
+                keep = [a for a in keep if a.filename != "op.jpg"]
+            if shot:
+                files.append(discord.File(io.BytesIO(shot[0]), shot[1]))
+                keep = [a for a in keep if not a.filename.startswith("shot")]
+            kwargs["embed"] = op_embed(o)
+            kwargs["attachments"] = keep + files
+        await interaction.response.edit_message(**kwargs)
+
+
+async def open_edit(interaction: discord.Interaction, oid: int) -> None:
+    o = db.get(oid)
+    if o is None:
+        return await interaction.response.send_message("Операция не найдена.", ephemeral=True)
+    if not may_cancel(interaction.user, o):
+        return await interaction.response.send_message("⛔ Редактировать операцию может только её командир или администратор.",
+                                                       ephemeral=True)
+    await interaction.response.send_modal(EditOpModal(o))
 
 
 class OpSetupView(discord.ui.View):
@@ -488,15 +753,59 @@ class OpSetupView(discord.ui.View):
         await interaction.edit_original_response(content=result)
 
 
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+
+async def read_shot(attachments) -> Optional[tuple]:
+    """Загруженный скрин → (байты, имя файла shot.*) или None."""
+    for a in attachments[:1]:
+        ext = next((x for x in IMAGE_EXT if a.filename.lower().endswith(x)), None)
+        if ext is None and (a.content_type or "").startswith("image/"):
+            ext = ".png"
+        if ext:
+            try:
+                return await a.read(), f"shot{ext}"
+            except discord.HTTPException:
+                return None
+    return None
+
+
+async def op_map_file(o: dict) -> Optional[discord.File]:
+    """Мини-карта места операции (если галочка стояла и в «Месте» есть гекс)."""
+    if not o.get("map") or not o.get("place"):
+        return None
+    try:
+        from cogs.warmap import place_map
+        img = await place_map(o["place"], o["title"][:30])
+        return discord.File(img, "op.jpg") if img else None
+    except Exception:
+        log.warning("Мини-карта операции %s", o.get("id"), exc_info=True)
+        return None
+
+
 async def publish_op(interaction: discord.Interaction, d: dict) -> str:
+    shot = d.pop("shot", None)
+    target = out_channel(interaction.channel)
     oid = db.create({**d, "creator_id": interaction.user.id})
+    if d.get("map"):
+        set_extra(oid, map=1)
+    if shot:
+        db.set(oid, image=f"attachment://{shot[1]}")
     o = db.get(oid)
     ping = f"<@&{config.MEMBER_ROLE_ID}>" if config.MEMBER_ROLE_ID else None
     message = None
     for attempt in range(2):
         try:
-            message = await out_channel(interaction.channel).send(content=ping, embed=op_embed(o), view=op_view(o),
-                                                     allowed_mentions=discord.AllowedMentions(roles=True))
+            mapfile = await op_map_file(o)
+            if mapfile is None and o.get("map"):
+                set_extra(oid, map=0)   # гекс не распознан — карточка без карты
+                o = db.get(oid)
+            files = [mapfile] if mapfile else []
+            if shot and o["image"]:
+                files.append(discord.File(io.BytesIO(shot[0]), shot[1]))
+            message = await target.send(
+                content=ping, embed=op_embed(o), view=op_view(o), files=files,
+                allowed_mentions=discord.AllowedMentions(roles=True))
             break
         except discord.HTTPException as e:
             if attempt == 0 and o["image"]:  # чаще всего ломается плохая ссылка на картинку
@@ -523,6 +832,25 @@ class Operations(commands.Cog):
 
     async def cog_load(self) -> None:
         self.ticker.start()
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Отменённым за последние 3 дня — кнопку «Вернуть операцию» (раньше её не было)."""
+        if getattr(self, "_restored_buttons", False):
+            return
+        self._restored_buttons = True
+        for o in db.open_ops():   # открытые операции — новое меню «Управление операцией…»
+            try:
+                channel = self.bot.get_channel(o["channel_id"]) or await self.bot.fetch_channel(o["channel_id"])
+                await channel.get_partial_message(o["message_id"]).edit(view=op_view(o))
+            except (discord.HTTPException, TypeError):
+                pass
+        for o in db.recent_cancelled(time.time() - 3 * 86400):
+            try:
+                channel = self.bot.get_channel(o["channel_id"]) or await self.bot.fetch_channel(o["channel_id"])
+                await channel.get_partial_message(o["message_id"]).edit(view=cancelled_view(o))
+            except discord.HTTPException:
+                pass
 
     async def cog_unload(self) -> None:
         self.ticker.cancel()
@@ -556,5 +884,5 @@ class Operations(commands.Cog):
 async def setup(bot: commands.Bot) -> None:
     global db
     db = DB(DB_PATH)
-    bot.add_dynamic_items(OpButton)
+    bot.add_dynamic_items(OpButton, OpMenu)
     await bot.add_cog(Operations(bot))

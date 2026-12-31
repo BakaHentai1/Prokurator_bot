@@ -14,7 +14,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("prokurator")
 
-EXTENSIONS = ["cogs.janitor", "cogs.registration", "cogs.warehouses", "cogs.consulate", "cogs.operations", "cogs.edicts", "cogs.elections", "cogs.role_log", "cogs.profiles", "cogs.senate", "cogs.tasks", "cogs.prefecture", "cogs.industry", "cogs.calc", "cogs.damage", "cogs.compact", "cogs.clans", "cogs.panels", "cogs.plans", "cogs.legion", "cogs.colosseum", "cogs.certamen", "cogs.snow", "cogs.forum", "cogs.roles_setup", "cogs.reports", "cogs.purge", "cogs.backup", "cogs.help", "cogs.holiday"]
+EXTENSIONS = ["cogs.janitor", "cogs.forms", "cogs.registration", "cogs.warehouses", "cogs.consulate", "cogs.operations", "cogs.warmap", "cogs.edicts", "cogs.elections", "cogs.role_log", "cogs.profiles", "cogs.senate", "cogs.tasks", "cogs.prefecture", "cogs.industry", "cogs.calc", "cogs.damage", "cogs.compact", "cogs.clans", "cogs.panels", "cogs.plans", "cogs.legion", "cogs.colosseum", "cogs.certamen", "cogs.snow", "cogs.forum", "cogs.roles_setup", "cogs.reports", "cogs.purge", "cogs.backup", "cogs.help", "cogs.holiday", "cogs.guard", "cogs.voice", "cogs.tiger"]
 
 
 class Prokurator(commands.Bot):
