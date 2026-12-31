@@ -2108,8 +2108,9 @@ async def t_tiger():
     for _ in range(12):
         text, art = C.tiger_scene()
         assert "{who}" in text and (ROOT / "assets" / "colosseum" / f"{art}.jpg").exists()
-    values = [o.value for o in C.ColosseumPanel().menu.options]
-    assert "tiger" in values
+    assert "tiger" not in [o.value for o in C.ColosseumPanel().menu.options]   # пока выключен
+    C.TIGER_ON = True
+    assert "tiger" in [o.value for o in C.ColosseumPanel().menu.options]
     i = inter(types.SimpleNamespace(id=2), F.client())
     i.guild = g
     said = []
@@ -2125,7 +2126,7 @@ async def t_tiger():
             p.menu._values = ["tiger"]
             await C.ColosseumPanel.menu(p, i, types.SimpleNamespace(values=["tiger"]))
     finally:
-        C.say = old
+        C.say, C.TIGER_ON = old, False
     assert "только Принцепс" in said[0][0] and "view" in said[1][1]
 
 

@@ -1679,6 +1679,7 @@ TIGER_SCENES = [
 ]
 TIGER_ART = ("tiger", "tiger4", "tiger2", "tiger", "tiger3", "tiger5")   # картинка к каждой сцене, по порядку
 _tiger_last = ""
+TIGER_ON = False   # пункт меню скрыт, пока Павел не согласовал (тогда же — "cogs.tiger" в bot.py)
 
 
 def tiger_scene() -> tuple[str, str]:
@@ -1725,6 +1726,8 @@ class ColosseumPanel(discord.ui.View):
         super().__init__(timeout=None)
         if T.db is None:  # казна (денарии, ставки) пока выключена — пункт «Богачи» скрыт
             self.menu.options = [o for o in self.menu.options if o.value != "rich"]
+        if not TIGER_ON:
+            self.menu.options = [o for o in self.menu.options if o.value != "tiger"]
 
     @discord.ui.button(label="Вызвать на дуэль", emoji="⚔️", style=discord.ButtonStyle.danger, custom_id="col:duel")
     async def duel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -1788,7 +1791,7 @@ class ColosseumPanel(discord.ui.View):
                 return
             from cogs import certamen
             await interaction.response.send_modal(certamen.QuestionModal())
-        elif choice == "tiger":
+        elif choice == "tiger" and TIGER_ON:
             if interaction.user.id != interaction.guild.owner_id:
                 await say(interaction, "⛔ Тигра выпускает только Принцепс.")
                 return
