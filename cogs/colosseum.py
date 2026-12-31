@@ -185,6 +185,7 @@ async def arena_thread(client: discord.Client, repost: bool = False) -> Optional
             db.set_meta("arena_thread", str(thread.id))
             db.set_meta("arena_panel", "")
             await ping_arena(client, thread)   # сначала пинг ролей, под ним панель и таблицы
+        await learn_names(client, [r["u"] for r in db.q(TOP_SQL)[:3]])   # ники для топ-3
         for key, make in (("arena_panel", lambda: {"embed": panel_embed(), "view": ColosseumPanel()}),):
             mid = db.meta(key)
             if mid and repost:
@@ -1177,6 +1178,13 @@ TOP_SQL = ("SELECT winner_id AS u, COUNT(*) AS w FROM duels WHERE result = 'win'
            "GROUP BY winner_id ORDER BY w DESC LIMIT 10")
 
 
+def top_three() -> str:
+    """Три лучших бойца для панели Арены (Павел, 2026-12-31). Полный рейтинг — в меню."""
+    rows = [(r["u"], *db.record(r["u"])[:2]) for r in db.q(TOP_SQL)[:3]]
+    width = max((len(f"{w}:{l}") for _, w, l in rows), default=0)
+    return "\n".join(f"{mark} `{f'{w}:{l}'.rjust(width)}` {who(uid)}" for mark, (uid, w, l) in zip("🥇🥈🥉", rows))
+
+
 def top_embed(viewer: Optional[discord.abc.User] = None) -> discord.Embed:
     """Рейтинг бойцов: топ-10 по победам. Счёт ровным столбиком, имена без тега клана (Павел, 2026-12-30: «аккуратнее»)."""
     from cogs.snow import plural
@@ -1743,10 +1751,12 @@ def last_fights(n: int = 5) -> str:
 
 
 def panel_embed() -> discord.Embed:
-    """Порядок (Павел, 2026-12-31): итог последнего боя, последние бои, в самом низу, над кнопками, чем заняться."""
+    """Порядок (Павел, 2026-12-31): итог последнего боя, топ-3, последние бои, в самом низу, над кнопками, чем заняться."""
     parts = []
     if result := last_result():
         parts.append(f"### Итог последнего боя\n{result}")
+    if top := top_three():
+        parts.append(f"### Лучшие бойцы\n-# победы : поражения в дуэлях\n{top}")
     if fights := last_fights():   # всегда на виду (Павел, 2026-12-30); новый бой — панель правится на месте
         parts.append(f"### Последние бои\n{fights}")
     parts.append(("### Чем заняться\n" if parts else "")

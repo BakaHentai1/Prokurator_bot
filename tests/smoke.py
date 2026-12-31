@@ -1805,6 +1805,9 @@ async def t_names():
         d = C.top_embed().description
         assert "<@" not in d and "[Марк](https://discord.com/users/11)" in d and "Гай" in d and "Гость" in d
         assert asked == [13]
+        d = C.panel_embed().description     # топ-3 на панели, «Чем заняться» — последним
+        assert "🥇 `2:2` [Марк](" in d and "🥉" in d and "<@" not in d
+        assert d.index("### Лучшие бойцы") < d.index("### Чем заняться") and d.count("### ") == d[:d.index("### Чем")].count("### ") + 1
         old_log = C.load_log
         fight = lambda i, w, k="duel": {"ts": i, "kind": k, "a": f"А_{i}", "b": "Лев" if k == "lion" else f"Б{i}", "winner": w}
         C.load_log = lambda: [fight(1, "a"), fight(2, "a"), fight(3, "b"), fight(4, None), fight(5, "a", "lion"),
