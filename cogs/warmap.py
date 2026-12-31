@@ -1,6 +1,6 @@
 """🗺 «Табула» — карта фронта из официального War API Foxhole (отрисовка — cogs/mapdraw.py). Перенесена из TRIBUNUS.
 
-Одно сообщение в канале «Табула» (после Консулата): города и постройки обеих сторон, линия фронта, бои за час и за сутки, метки
+Одно сообщение в ветке «Табула» чата «Легион»: города и постройки обеих сторон, линия фронта, бои за час и за сутки, метки
 легионеров. Проверка раз в 15 минут, картинка перерисовывается, только когда что-то изменилось (телефон).
 Кнопки: слои, приблизить гекс, метка, убрать метку, обновить.
 Склады на общей карте не показываются: Секретариум открыт не всем легионерам. Их видит только тот, у кого есть
@@ -24,10 +24,10 @@ from discord.ext import commands, tasks
 
 import config
 from cogs import store
-from cogs.util import has_any, officer
+from cogs.util import get_thread, has_any, officer, ping_users
 
 log = logging.getLogger("warmap")
-CHANNEL_NAME = "табула"
+THREAD_NAME = "🗺️ Табула"
 SHARDS = {"1": ("Able (Live-1)", "https://war-service-live.foxholeservices.com/api"),
           "2": ("Baker (Live-2)", "https://war-service-live-2.foxholeservices.com/api"),
           "3": ("Charlie (Live-3)", "https://war-service-live-3.foxholeservices.com/api")}
@@ -740,79 +740,71 @@ def signature(data, embed):
     return hashlib.sha1(blob.encode()).hexdigest()
 
 
-PLACE = 2   # 1 — под чатом Легиона, 2 — под Консулатом и со значком (Павел, 2026-12-31)
-
-
-def styled(neighbour: str) -> str:
-    """«🗺️табула» с тем же разделителем между значком и словом, что у соседнего канала («📜・консулат»)."""
-    lead = re.match(r"[\W_]*", neighbour).group()
-    gap = "".join(c for c in lead if c not in "\ufe0f\u200d\u20e3" and unicodedata.category(c) not in ("So", "Sk")
-                  or 0x2500 <= ord(c) <= 0x257F)
-    return f"🗺️{gap}{CHANNEL_NAME}"
-
-
-async def settle(ch, consulate) -> None:
-    """Один раз: значок и место сразу после Консулата. Права канала не меняются. Не вышло — повторит позже."""
-    from cogs import holiday
-    state = holiday.load() or {}
-    near = state.get(str(consulate.id), {})
-    festive = near.get("state") == "on" and consulate.name == near["now"]   # соседи сейчас со снежинкой
-    was = styled(near["was"] if festive else consulate.name)
-    now = holiday.FLAKE + was if festive else was
-    try:
-        if ch.name != now:
-            await ch.edit(name=now, reason="Значок карты")
-        await ch.move(after=consulate, category=consulate.category, sync_permissions=False,
-                      reason="Карта фронта — после Консулата")
-    except discord.HTTPException as e:
-        log.warning("«Табула» не переставлена: %s", e)
-        return
-    if festive:   # после праздников снежинка снимется вместе со всеми
-        state[str(ch.id)] = {"was": was, "now": now, "state": "on"}
-        holiday.save(state)
-    store.put("map_place", PLACE)
-
-
-async def map_channel(client):
-    """Канал «Табула»: сразу под Консулатом, видят легионеры и все, кто выше, пишет только бот (выбор Павла,
-    2026-12-31). Создаётся один раз; удалили вручную — сам не возвращается (снять: убрать map_channel из extras.json)."""
-    cid = store.get("map_channel")
-    chat = client.get_channel(config.CONSULATE_CHANNEL_ID or 0)
-    if cid:
-        ch = client.get_channel(cid)
-        if ch is not None and chat is not None and store.get("map_place") != PLACE:
-            await settle(ch, chat)
-        return ch
+async def map_thread(client):
+    """Ветка «🗺️ Табула» в чате «Легион», рядом с калькулятором урона (Павел, 2026-12-31; до этого — отдельный канал).
+    Создаётся один раз; удалили вручную — сама не возвращается (снять: убрать map_thread из extras.json).
+    Не запираем: в запертой ветке у легионеров серые кнопки."""
+    tid = store.get("map_thread")
+    if tid:
+        return await get_thread(client, tid, unarchive=True)
+    from cogs.panels import legion_channel_id
+    chat = client.get_channel(legion_channel_id(client))
     if not isinstance(chat, discord.TextChannel):
-        log.warning("Консулат не найден — «Табулу» ставить некуда")
+        log.warning("Чат Легиона не найден — «Табулу» ставить некуда")
         return None
-    guild = chat.guild
-    ids = (config.MEMBER_ROLE_ID, config.FABRUM_ROLE_ID, config.CENTURION_ROLE_ID, config.LEGATE_ROLE_ID,
-           config.CONSUL_ROLE_ID, config.SENATE_ROLE_ID, config.PRINCEPS_ROLE_ID)
-    ranks = [r for r in map(guild.get_role, filter(None, ids)) if r is not None]
-    ranks += [r for r in guild.roles if "патриц" in r.name.casefold() and r not in ranks]
-    see = discord.PermissionOverwrite(view_channel=True, read_message_history=True, send_messages=False,
-                                      create_public_threads=False, create_private_threads=False,
-                                      send_messages_in_threads=False)
-    overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False, send_messages=False)}
-    overwrites.update({r: see for r in ranks})
-    overwrites[guild.me] = discord.PermissionOverwrite(view_channel=True, read_message_history=True,
-                                                       send_messages=True, embed_links=True, attach_files=True)
     try:
-        ch = await guild.create_text_channel(CHANNEL_NAME, category=chat.category, overwrites=overwrites,
-                                             reason="Карта фронта")
+        thread = await chat.create_thread(name=THREAD_NAME, type=discord.ChannelType.public_thread,
+                                          auto_archive_duration=10080, reason="Карта фронта")
     except discord.HTTPException as e:
-        log.error("Канал «Табула» не создан: %s", e)
+        log.error("Ветка «Табула» не создана: %s", e)
         return None
-    store.put("map_channel", ch.id)
-    await settle(ch, chat)
-    return ch
+    store.put("map_thread", thread.id)
+    if store.get("map_message"):   # карта в прежнем канале: когда новая встанет, на её месте будет ссылка
+        store.put("map_old", [store.get("map_channel"), store.get("map_message")])
+        store.put("map_message", None)
+        store.put("map_sign", None)
+    return thread
+
+
+async def leave_link(client, thread):
+    """Прежнюю карту заменить ссылкой на ветку. Сам канал «Табула» не трогаем: удаляет его только Павел."""
+    old = store.get("map_old")
+    if not old or not store.get("map_message"):
+        return
+    ch = client.get_channel(old[0] or 0)
+    if ch is not None:
+        view = ui.View()
+        view.add_item(ui.Button(label="Открыть карту", url=thread.jump_url))
+        try:
+            await ch.get_partial_message(old[1]).edit(content="Карта фронта теперь в чате «Легион», в ветке «Табула».",
+                                                      embed=None, attachments=[], view=view)
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as e:
+            log.warning("Ссылка на месте прежней карты: %s", e)
+            return
+    store.put("map_old", None)
+
+
+async def call_in(thread):
+    """Discord держит в списке каналов только ветки, где человек состоит. Поэтому каждого легионера (и всех, кто выше)
+    один раз зовём тихим упоминанием, которое сразу стирается. Кто вышел из ветки сам — не возвращаем."""
+    called = set(store.get("map_called", []))
+    new = [m.id for m in thread.guild.members
+           if not m.bot and m.id not in called and thread.parent.permissions_for(m).view_channel
+           and (is_legion(m) or any("патриц" in r.name.casefold() for r in m.roles))]
+    for i in range(0, len(new), 40):   # в одно сообщение Discord больше не помещается
+        part = new[i:i + 40]
+        if await ping_users(thread, part, "карта фронта теперь здесь", silent=True) is None:
+            return   # не отправилось — повторим через 15 минут
+        called |= set(part)
+        store.put("map_called", sorted(called))
 
 
 async def refresh(client, force=False):
     """force — по кнопке человека: перерисовать в любом случае. По таймеру — только если что-то поменялось."""
     async with _lock:
-        ch = await map_channel(client)
+        ch = await map_thread(client)
         if ch is None:
             return
         try:
@@ -823,6 +815,7 @@ async def refresh(client, force=False):
         sig = signature(data, view_embed(data))
         mid = store.get("map_message")
         if not force and mid and sig == store.get("map_sign"):
+            await leave_link(client, ch)   # если в прошлый раз не вышло
             return   # на фронте и в метках ничего нового — экономим трафик и батарею
         embed, file = await build(data)
         files = [file] if file else []
@@ -830,6 +823,7 @@ async def refresh(client, force=False):
             try:
                 await ch.get_partial_message(mid).edit(embed=embed, attachments=files, view=MapPanel())
                 store.put("map_sign", sig)
+                await leave_link(client, ch)
                 return
             except discord.NotFound:   # удалили вручную — ниже новая
                 for f in files:
@@ -840,6 +834,11 @@ async def refresh(client, force=False):
         msg = await ch.send(embed=embed, files=files, view=MapPanel(), silent=True)
         store.put("map_message", msg.id)
         store.put("map_sign", sig)
+        try:
+            await msg.pin(reason="Карта фронта")
+        except discord.HTTPException:
+            pass
+        await leave_link(client, ch)
 
 
 class WarMap(commands.Cog):
@@ -857,8 +856,31 @@ class WarMap(commands.Cog):
     async def ticker(self):
         try:
             await refresh(self.bot)
+            thread = await get_thread(self.bot, store.get("map_thread"))
+            if thread is not None and store.get("map_message"):
+                await call_in(thread)
         except Exception:
             log.exception("Карта фронта")
+
+    @commands.Cog.listener()
+    async def on_thread_update(self, before, after):
+        if after.id == store.get("map_thread") and after.archived and not after.locked:
+            try:
+                await after.edit(archived=False)
+            except discord.HTTPException:
+                pass
+
+    @commands.Cog.listener()
+    async def on_message(self, message):
+        """В ветке только карта (выбор Павла: пишет один бот). Кто управляет ветками — может писать."""
+        if message.author.bot or message.guild is None or message.is_system() \
+                or message.channel.id != store.get("map_thread") \
+                or message.channel.permissions_for(message.author).manage_threads:
+            return
+        try:
+            await message.delete()
+        except discord.HTTPException:
+            pass
 
     @ticker.before_loop
     async def before(self):

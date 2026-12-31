@@ -1937,48 +1937,66 @@ async def t_map():
         return {"warNumber": 1}, {"Deadlands": items}, 0
     old, WM.API.load, WM._lock = WM.API.load, load, asyncio.Lock()
     try:
-        ch = Text("табула")
-        F.chans[ch.id] = ch
-        ST.put("map_channel", ch.id)
-        cl = F.client()
+        chat, old_ch, did = Text("❅⚔️легион"), Text("табула"), []
+        F.chans.update({chat.id: chat, old_ch.id: old_ch})
+
+        class Old:
+            async def edit(self, content, embed, attachments, view):
+                did.append((77, content, attachments))
+        old_ch.get_partial_message = lambda i: Old() if i == 77 else None
+        ST.put("map_channel", old_ch.id)
+        ST.put("map_message", 77)
+        ST.put("map_sign", "x")
+        cl = F.client(types.SimpleNamespace(text_channels=[old_ch, chat]))
         new_wh("general", "Бункер")
         new_wh("officer", "Тайный")
         await WM.refresh(cl)
         await WM.refresh(cl)                       # ничего не изменилось — не рисуем
-        assert len(ch.msgs) == 1 and not [e for e in F.log if e[0] == "edit"], F.log
+        ch = th = F.chans[ST.get("map_thread")]
+        assert th.parent is chat and len(ch.msgs) == 1 and not [e for e in F.log if e[0] == "edit"], F.log
         assert "Бункер" not in str(ch.msgs[0].embed.to_dict()) and "Тайный" not in str(ch.msgs[0].embed.to_dict())
         assert WM.parse_place("Deadlands / Abandoned Ward")[1:3] == (.25, .4) and WM.parse_place("баня") is None
         m = WM.add_mark(kind="rally", hex="Deadlands", x=.5, y=.5, place="", note="", author=5)
         assert m["id"] == 1 and WM.marks()[0]["author"] == 5
         assert (await WM.place_map("Deadlands G5k3", "Штурм")).getvalue()[:2] == b"\xff\xd8"
         assert WM.render_zoom("Deadlands", []).getvalue()[:2] == b"\xff\xd8"
-        # значок и место: один раз, в стиле соседа, снежинка потом снимется
-        import cogs.holiday as HO
-        old_file, HO.STATE_FILE = HO.STATE_FILE, TMP / "ny.json"
-        assert WM.styled("📜консулат") == "🗺️табула" and WM.styled("📜・консулат") == "🗺️・табула"
-        assert WM.styled("🏛️│консулат") == "🗺️│табула" and WM.styled("консулат") == "🗺️табула"
+        # переезд: ветка в чате «Легион», карта одна, в старом канале — ссылка, сам канал цел
+        assert [t.name for t in F.chans.values() if isinstance(t, F.Thread)] == ["🗺️ Табула"]
+        assert len(old_ch.msgs) == 0 and ST.get("map_old") is None and old_ch.id in F.chans
+        assert did == [(77, "Карта фронта теперь в чате «Легион», в ветке «Табула».", [])], did
+        person = lambda i, bot=False, *r: types.SimpleNamespace(id=i, bot=bot, roles=[role_ns(x, n) for x, n in r])
+        th.guild = types.SimpleNamespace(id=1, members=[person(1, False, (60, "Легионер")), person(2),
+                                                        person(3, True, (60, "")), person(4, False, (8, "Патриций"))])
+        chat.permissions_for = lambda m: types.SimpleNamespace(view_channel=True)
+        sent, real = [], WM.ping_users
 
-        class Cons(Text):
-            category = "раздел"
-        cons = Cons("❅📜・консулат")
-        F.chans[cons.id] = cons
-        config.CONSULATE_CHANNEL_ID = cons.id
-        HO.save({str(cons.id): {"was": "📜・консулат", "now": cons.name, "state": "on"}})
-        did = []
+        async def ping(t, ids, text, silent=False):
+            sent.append((list(ids), silent))
+            return True
+        WM.ping_users = ping
+        real_legion, WM.is_legion = WM.is_legion, lambda m: any(r.id == 60 for r in m.roles)
+        try:
+            await WM.call_in(th)
+            await WM.call_in(th)                   # второй раз никого не зовём
+        finally:
+            WM.ping_users, WM.is_legion = real, real_legion
+        assert sent == [([1, 4], True)], sent
+        cog = WM.WarMap.__new__(WM.WarMap)
+        gone = []
 
-        async def ch_edit(name, reason):
-            did.append(name)
-            ch.name = name
-
-        async def ch_move(**k):
-            did.append((k["after"], k["category"], k["sync_permissions"]))
-        ch.edit, ch.move = ch_edit, ch_move
-        assert await WM.map_channel(cl) is ch and await WM.map_channel(cl) is ch
-        assert did == ["❅🗺️・табула", (cons, "раздел", False)], did
-        assert HO.load()[str(ch.id)] == {"was": "🗺️・табула", "now": "❅🗺️・табула", "state": "on"}
-        HO.STATE_FILE, config.CONSULATE_CHANNEL_ID = old_file, 0
-        F.chans.clear()                            # канал удалили вручную — второй не создаём
-        assert await WM.map_channel(cl) is None
+        def said(where, boss=False, bot=False):
+            async def delete():
+                gone.append((where.id, boss, bot))
+            where.permissions_for = lambda m: types.SimpleNamespace(manage_threads=boss)
+            return types.SimpleNamespace(author=types.SimpleNamespace(bot=bot), guild=1, channel=where, delete=delete,
+                                         is_system=lambda: False)
+        for m in (said(th), said(old_ch)):
+            await cog.on_message(m)
+        await cog.on_message(said(th, boss=True))
+        await cog.on_message(said(th, bot=True))
+        assert gone == [(th.id, False, False)], gone
+        F.chans.pop(th.id)                         # ветку удалили вручную — вторую не создаём
+        assert await WM.map_thread(cl) is None and not [t for t in F.chans.values() if isinstance(t, F.Thread)]
     finally:
         WM.API.load = old
 
@@ -2153,6 +2171,71 @@ async def t_tiger():
     finally:
         C.say, C.TIGER_ON = old, False
     assert "только Принцепс" in said[0][0] and "view" in said[1][1]
+
+
+@check("Пульт: только владелец; статус, ошибки, когда молчал; кто брал пароли, твинки; прочее в чаты не идёт")
+async def t_control():
+    import logging as L
+    import time as _time
+    from datetime import datetime, timedelta, timezone
+    import cogs.control as CT
+    from cogs import backup
+    CT.FILE = TMP / "pulse.json"
+    CT.ERRORS.clear()
+    now, utc = _time.time(), datetime.now(timezone.utc)
+
+    def man(i, name, days, joined_h, bot=False):
+        return types.SimpleNamespace(id=i, name=name, display_name=name, global_name=None, bot=bot, avatar=None,
+                                     created_at=utc - timedelta(days=days), joined_at=utc - timedelta(hours=joined_h))
+    people = [man(5, "Renkeyr", 900, 10), man(6, "Renkeyr2", 3, 5), man(7, "Marcus_A", 2000, 9000)]
+    g = types.SimpleNamespace(owner_id=1, members=people, get_member=lambda u: next((m for m in people if m.id == u), None))
+    wid = new_wh("general", "Бункер")
+    W.db.conn.execute("UPDATE warehouses SET password = 'ZQ9XK7' WHERE id = ?", (wid,))
+    for uid, ago in ((6, 60), (6, 70), (7, 80), (404, 90), (7, 40 * 86400)):
+        W.db.conn.execute("INSERT INTO audit_log (ts, user_id, warehouse_id, action, details) VALUES (?, ?, ?, ?, '')",
+                          (int(now - ago), uid, wid, "password_view"))
+    W.db.conn.commit()
+    assert CT.takers(now - 30 * 86400) == {6: 2, 7: 1, 404: 1}
+    text = "\n".join(CT.passwords_text(g))
+    assert "Renkeyr2 (`Renkeyr2`): 2" in text and "ушёл с сервера, ID 404" in text and "Marcus\\_A" in text, text
+    assert "ZQ9XK7" not in text
+    text = "\n".join(CT.twins_text(g, CT.find_target(g, "@renkeyr")))
+    assert "**Renkeyr2**" in text and "Marcus" not in text, text
+    assert CT.find_target(g, "никто") is None and max(map(len, CT.chunks(["я" * 1500] * 5))) < 2000
+    # ошибки и пульс
+    c = CT.Control(None)
+    for msg in ("сбой", "сбой"):
+        c.collector.emit(L.LogRecord("x", L.ERROR, "", 0, msg, (), None))
+    c.collector.emit(L.LogRecord("discord.client", L.ERROR, "", 0, "Attempting a reconnect in 5s", (), None))
+    assert len(CT.ERRORS) == 2 and len(CT.errors_text()) == 1 and "2 раз" in CT.errors_text()[0]
+    c.tick(now - 500)
+    c.tick(now - 100)                          # телефон спал
+    c.lost = now - 60
+    c.back()
+    data = CT._read()
+    assert [r[0] for r in data["silences"]] == ["sleep", "net"] and len(data["errors"]) == 2 and data["alive"]
+    e = CT.status_embed(types.SimpleNamespace(latency=.1)).to_dict()
+    assert "телефон его усыпил" in str(e) and "100 мс" in str(e), e
+    assert "нет связи" in str(CT.status_embed(types.SimpleNamespace(latency=float("nan"))).to_dict())
+    assert "pulse.json" in backup.SKIP
+    # чужому — отказ, кнопки не срабатывают; перезапуск — тем же процессом
+    i = inter(types.SimpleNamespace(id=2), F.client())
+    i.guild = g
+    assert not await CT.ControlView().interaction_check(i) and not await CT.owner_only(i)
+    i.user.id = 1
+    assert await CT.owner_only(i)
+    ran, real = [], CT.restart
+    CT.restart = lambda: ran.append(1)
+    try:
+        v = CT.ControlView()
+        await type(v).restart(v, i, None)
+    finally:
+        CT.restart = real
+    assert ran == [1]
+    from cogs.compact import senate_panel
+    from cogs.senate import SenatePanel
+    names = [o[2] for o in senate_panel().options]
+    assert "control" in names and all(hasattr(SenatePanel, n) for n in names)
 
 
 @check("Все модули загружаются в бота")

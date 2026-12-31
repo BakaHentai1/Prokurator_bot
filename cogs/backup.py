@@ -25,7 +25,7 @@ log = logging.getLogger("backup")
 
 BACKUP_EVERY_HOURS = 24
 STATE_FILE = config.DATA_DIR / "backup_state.json"
-SKIP = ("audit.db", "forms.db", "warmap_static.json", "warmap_changes.json")   # чужая переписка и то, что соберётся само
+SKIP = ("audit.db", "forms.db", "warmap_static.json", "warmap_changes.json", "pulse.json")   # чужая переписка и то, что соберётся само
 
 
 def last_backup() -> float:

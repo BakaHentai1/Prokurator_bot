@@ -105,6 +105,7 @@ def senate_panel() -> type[MenuPanel]:
             ("Поручения", "🗂️", "task_list"),
             ("Кадры", "👥", "staff"),
             ("Доклад за неделю", "📊", "report"),
+            ("Пульт бота (Принцепс)", "⚙️", "control"),
         ]
     return SenateMenu
 

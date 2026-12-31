@@ -942,6 +942,11 @@ class SenatePanel(discord.ui.View):
         await interaction.followup.send(embed=weekly_embed(interaction.guild), ephemeral=True,
                                         allowed_mentions=discord.AllowedMentions.none())
 
+    async def control(self, interaction: discord.Interaction) -> None:
+        """«Пульт бота (Принцепс)» — только пункт меню, своей кнопки нет."""
+        from cogs.control import open_panel
+        await open_panel(interaction)
+
     @discord.ui.button(label="Выговоры", emoji="⚠️", style=discord.ButtonStyle.secondary, custom_id="sen:warnings")
     async def warnings(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not is_officer(interaction.user):
